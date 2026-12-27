@@ -202,6 +202,9 @@ namespace DynamicSitAndLean
         const float maxRSq = cfg.scanRadius * cfg.scanRadius;
         int queuedAnchors = 0;
 
+        if (needRefs) {
+            cache.refsScannedMs = NowMs();
+        }
         cell->ForEachReference([&](RE::TESObjectREFR* ref) {
             if (!ref || ref->IsDeleted() || ref->IsDisabled()) {
                 return RE::BSContainer::ForEachResult::kContinue;
@@ -220,8 +223,8 @@ namespace DynamicSitAndLean
             const auto ft = base->GetFormType();
             const RE::NiPoint3 pos = ref->GetPosition();
 
-            if (needRefs && IsClutterFormType(static_cast<std::uint8_t>(ft))) {
-                cache.clutter.push_back(pos);
+            if (needRefs) {
+                AppendObstacle(ref, base, static_cast<std::uint8_t>(ft), cache);
             }
             if (needRefs && IsWaterRef(base, ft)) {
                 CellCache::WaterVolume wv{};
@@ -475,11 +478,177 @@ namespace DynamicSitAndLean
         spatialGen_ = generation_;
     }
 
+    bool MarkerManager::AppendObstacle(
+        RE::TESObjectREFR* ref, RE::TESBoundObject* base, std::uint8_t formType, CellCache& cache)
+    {
+        // STAT (34) is normally the building itself, so it is not on the list. A mod
+        // can place small props as statics, though, and in Solitude a dozen shields
+        // and weapons around a crate were invisible to this test. Small ones count;
+        // the size rule keeps walls, floors and trims out, and the floor cut-off in
+        // the clearance test keeps flagstones out.
+        const bool smallStatic = (formType == 34) && [&] {
+            const auto& b2 = base->boundData;
+            const float sc2 = std::clamp(ref->GetScale(), 0.05f, 10.0f);
+            return IsSmallStatic(
+                static_cast<float>(b2.boundMax.x - b2.boundMin.x) * sc2,
+                static_cast<float>(b2.boundMax.y - b2.boundMin.y) * sc2,
+                static_cast<float>(b2.boundMax.z - b2.boundMin.z) * sc2);
+        }();
+        if (!ref || !base || (!IsBodyBlockingFormType(formType) && !smallStatic)) {
+            return false;
+        }
+        // A light source with no body: Lux fills interiors with these, and they were
+        // blocking wall leans from a metre above the floor. A light is an obstacle
+        // only when it is a lamp you could knock over, which means loaded 3D with a
+        // collision object. No 3D means nothing to bump into either way.
+        if (formType == 31) {
+            auto* node = ref->Get3D();
+            if (!node || !node->GetCollisionObject()) {
+                return false;
+            }
+        }
+        const auto& bd = base->boundData;
+        const float sc = std::clamp(ref->GetScale(), 0.05f, 10.0f);
+        const float hx = static_cast<float>(bd.boundMax.x - bd.boundMin.x) * 0.5f * sc;
+        const float hy = static_cast<float>(bd.boundMax.y - bd.boundMin.y) * 0.5f * sc;
+        const float hz = static_cast<float>(bd.boundMax.z - bd.boundMin.z) * 0.5f * sc;
+        // A box this large is a building, a rock face or a room-sized activator.
+        // Those belong to the hazard and navmesh tests; treating one as an object on
+        // a surface would empty whole rooms.
+        if (hx <= 0.0f || hy <= 0.0f ||
+            hx > Clearance::kMaxObjectExtent || hy > Clearance::kMaxObjectExtent) {
+            return false;
+        }
+        CellCache::Obstacle ob{};
+        ob.centre = ref->GetPosition();
+        ob.halfX = hx;
+        ob.halfY = hy;
+        // A plate is flat; give everything a little body so a zero-height bound
+        // cannot slip between the floor cut-off and a zone.
+        ob.halfZ = std::max(hz, 2.0f);
+        ob.yaw = ref->GetAngleZ();
+        ob.refID = ref->GetFormID();
+        if (const char* onm = ref->GetDisplayFullName(); onm && *onm) {
+            ob.name = onm;
+        } else if (const char* eid = base->GetFormEditorID(); eid && *eid) {
+            ob.name = eid;
+        } else {
+            ob.name = std::format("0x{:08X}", ob.refID);
+        }
+        ob.smallStatic = smallStatic;
+        cache.obstacles.push_back(std::move(ob));
+        return true;
+    }
+
+    int MarkerManager::GetSmallStaticObstacleCount() const noexcept
+    {
+        // Counted on demand: the caches are cleared a cell at a time, so a running
+        // total would only ever grow.
+        int n = 0;
+        for (const auto& [cellID, cache] : cellCaches_) {
+            for (const auto& ob : cache.obstacles) {
+                if (ob.smallStatic) {
+                    ++n;
+                }
+            }
+            (void)cellID;
+        }
+        return n;
+    }
+
+    void MarkerManager::RefreshObstacles(RE::TESObjectCELL* cell, CellCache& cache)
+    {
+        if (!cell || !cell->IsAttached()) {
+            return;
+        }
+        cache.obstacles.clear();
+        cache.refsScannedMs = NowMs();
+        cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+            if (!ref || ref->IsDeleted() || ref->IsDisabled()) {
+                return RE::BSContainer::ForEachResult::kContinue;
+            }
+            const RE::FormID rid = ref->GetFormID();
+            if (IsOurMarker(rid)) {
+                return RE::BSContainer::ForEachResult::kContinue;
+            }
+            auto* base = ref->GetBaseObject();
+            if (!base) {
+                return RE::BSContainer::ForEachResult::kContinue;
+            }
+            if (ref->IsDynamicForm() && IsOurBaseForm(base)) {
+                return RE::BSContainer::ForEachResult::kContinue;
+            }
+            AppendObstacle(ref, base, static_cast<std::uint8_t>(base->GetFormType()), cache);
+            return RE::BSContainer::ForEachResult::kContinue;
+        });
+    }
+
+    bool MarkerManager::IsSpotClear(
+        RE::TESObjectCELL* cell,
+        const RE::NiPoint3& markerPos,
+        float yaw,
+        float topZ,
+        MarkerKind kind,
+        RE::FormID supportRefID,
+        Blocker* outBlocker)
+    {
+        if (!cell) {
+            return true;
+        }
+        const auto volumes = (kind == MarkerKind::kSit)        ? Clearance::VolumesForSit(topZ)
+                           : (kind == MarkerKind::kRailLean)   ? Clearance::VolumesForRailLean(topZ)
+                                                               : Clearance::VolumesForWallLean();
+        if (volumes.empty()) {
+            return true;
+        }
+
+        // Objects can sit in a neighbouring cell: a tavern counter runs along the
+        // seam, and the vase on it belongs to whichever cell its own origin is in.
+        const RE::FormID ownCell = cell->GetFormID();
+        for (const auto& [cellID, cache] : cellCaches_) {
+            if (!cache.refsScanned) {
+                continue;
+            }
+            for (const auto& ob : cache.obstacles) {
+                if (ob.refID == supportRefID) {
+                    continue;  // the thing the pose rests on is not in its way
+                }
+                // Cheap reject before the box arithmetic.
+                if (std::fabs(ob.centre.x - markerPos.x) > 200.0f ||
+                    std::fabs(ob.centre.y - markerPos.y) > 200.0f ||
+                    std::fabs(ob.centre.z - markerPos.z) > 220.0f) {
+                    continue;
+                }
+                Clearance::Obstacle local{};
+                Clearance::ToMarkerFrame(
+                    markerPos.x, markerPos.y, markerPos.z, yaw,
+                    ob.centre.x, ob.centre.y, ob.centre.z,
+                    ob.halfX, ob.halfY, ob.halfZ, ob.yaw, local);
+                for (const auto& v : volumes) {
+                    if (!Clearance::Overlaps(v, local)) {
+                        continue;
+                    }
+                    if (outBlocker) {
+                        outBlocker->refID = ob.refID;
+                        outBlocker->name = ob.name;
+                        outBlocker->zone = Clearance::ZoneName(v.zone);
+                    }
+                    return false;
+                }
+            }
+            (void)cellID;
+        }
+        (void)ownCell;
+        return true;
+    }
+
     bool MarkerManager::IsSpotAllowed(
         RE::TESObjectCELL* cell,
         const RE::NiPoint3& markerPos,
         const RE::NiPoint3& surfacePt,
         MarkerKind kind,
+        float yaw,
+        RE::FormID supportRefID,
         const SettingsData& cfg,
         const char*& outReason,
         std::string* outDetail)
@@ -487,6 +656,22 @@ namespace DynamicSitAndLean
         if (!cell) {
             outReason = "no_cell";
             return false;
+        }
+
+        // Is anything standing where the body, the hands or the seat would be? This
+        // runs for every kind, not just seats: the tavern had a vase exactly where a
+        // leaning man's chest goes and a sack in front of another wall lean.
+        {
+            Blocker blocker{};
+            if (!IsSpotClear(cell, markerPos, yaw, surfacePt.z - markerPos.z, kind,
+                             supportRefID, &blocker)) {
+                outReason = "cluttered";
+                if (outDetail) {
+                    *outDetail = std::format("{} in the way of the {} (0x{:08X})",
+                        blocker.name, blocker.zone, blocker.refID);
+                }
+                return false;
+            }
         }
 
         const float spacingSq = cfg.minMarkerSpacing * cfg.minMarkerSpacing;
@@ -593,27 +778,6 @@ namespace DynamicSitAndLean
                                 wv.centre.x, wv.centre.y, wv.topZ, depth);
                         }
                         return false;
-                    }
-                }
-                // Something lying on the seat. Only for SIT: a hammer beside a
-                // wall does not stop anyone leaning on it.
-                if (kind == MarkerKind::kSit) {
-                    for (const auto& cp : cit->second.clutter) {
-                        const float dx = cp.x - surfacePt.x;
-                        const float dy = cp.y - surfacePt.y;
-                        if (dx * dx + dy * dy > 30.0f * 30.0f) {
-                            continue;
-                        }
-                        const float dz = cp.z - surfacePt.z;
-                        if (dz >= -4.0f && dz <= 25.0f) {
-                            outReason = "cluttered";
-                            if (outDetail) {
-                                *outDetail = std::format(
-                                    "object on the seat at [{:.0f},{:.0f},{:.0f}], {:.0f} above",
-                                    cp.x, cp.y, cp.z, dz);
-                            }
-                            return false;
-                        }
                     }
                 }
                 if (cfg.minFireDist > 0.0f) {
@@ -919,8 +1083,188 @@ namespace DynamicSitAndLean
 
         RefreshOccupancy(cfg);
         if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-            EvictFarOrOld(player->GetPosition(), cfg);
+            const auto playerPos = player->GetPosition();
+            EvictFarOrOld(playerPos, cfg);
+            RecheckClearanceNearPlayer(playerPos, cfg);
         }
+    }
+
+    void MarkerManager::RecheckClearanceNearPlayer(const RE::NiPoint3& playerPos, const SettingsData& cfg)
+    {
+        // Objects get picked up, dropped and moved. The cache was built once when
+        // the cell loaded, so a marker blocked by a crate stayed blocked after the
+        // crate was gone, and a seat stayed free after a tankard was put on it.
+        const auto now = NowMs();
+        constexpr std::uint64_t kObstacleCacheMs = 4000;
+        constexpr float         kNearPlayer = 1200.0f;
+        constexpr int           kPerTick = 4;
+
+        // Only the objects are re-read, not the whole cache: clearing refsScanned
+        // would make EnsureCellCache append the doors, fires and water a second time
+        // on top of the ones already there, and it only runs while the scanner does.
+        for (auto& [cellID, cache] : cellCaches_) {
+            if (cache.refsScanned && now - cache.refsScannedMs > kObstacleCacheMs) {
+                if (auto* c = RE::TESForm::LookupByID<RE::TESObjectCELL>(cellID)) {
+                    RefreshObstacles(c, cache);
+                }
+            }
+        }
+
+        int  done = 0;
+        bool changed = false;
+        for (auto& m : markers_) {
+            // A marker that has never been looked at goes first and does not count
+            // against the budget: after a cell loads, its presets would otherwise pass
+            // as free for the first few seconds.
+            const bool firstLook = (m.nextClearCheckMs == 0);
+            if (!firstLook && done >= kPerTick) {
+                break;
+            }
+            if (now < m.nextClearCheckMs) {
+                continue;
+            }
+            // Somebody is using it: leave them be. Standing up is their business.
+            if (m.occupiedBy || m.reservedBy) {
+                continue;
+            }
+            if (!firstLook &&
+                Math::Dist2DSq(Math::ToVec3(m.pos), Math::ToVec3(playerPos)) > kNearPlayer * kNearPlayer) {
+                continue;
+            }
+            auto ref = ResolveMarkerRef(m.refID);
+            if (!ref) {
+                continue;
+            }
+            auto* cell = ref->GetParentCell();
+            if (!cell) {
+                continue;
+            }
+            m.nextClearCheckMs = now + 3000 + static_cast<std::uint64_t>((m.refID % 7) * 300);
+            if (!firstLook) {
+                ++done;
+            }
+
+            // Measure the surface the pose actually rests on, rather than trust the
+            // stored one. A preset saved in the tavern recorded it 55 above the floor
+            // while rays find the counter at 74, so the hands zone - only 30 units
+            // tall - was being tested under the counter top.
+            float topZ = m.surfacePt.z - m.pos.z;
+            RE::FormID supportID = m.hitRefID;
+            bool  surfaceKnown = false;
+            float surfaceZ = m.surfacePt.z;
+            if (m.kind != MarkerKind::kWallLean) {
+                if (auto* world = cell->GetbhkWorld()) {
+                    auto* player = RE::PlayerCharacter::GetSingleton();
+                    const std::uint32_t filter = SurfaceScanner::ResolveCollisionFilter(player);
+                    // Look where the marker says its surface is. Probing a fixed
+                    // distance out fitted one tavern preset, whose surface is 18 units
+                    // out, and missed every automatic railing, which records 36: the
+                    // ray then found the floor and called the railing wrong.
+                    const auto pts = Clearance::SurfaceProbePoints(
+                        m.pos.x, m.pos.y, m.yaw, m.surfacePt.x, m.surfacePt.y);
+                    // What counts as the surface at all. Below this it is the floor,
+                    // above it something else entirely.
+                    const float lowZ = m.pos.z + ((m.kind == MarkerKind::kRailLean) ? 20.0f : 2.0f);
+                    const float highZ = m.pos.z + 100.0f;
+                    float bestZ = 0.0f;
+                    RE::TESObjectREFR* bestRef = nullptr;
+                    for (const auto& pt : pts) {
+                        const RE::NiPoint3 from{ pt.x, pt.y, m.pos.z + 140.0f };
+                        const RE::NiPoint3 to{ pt.x, pt.y, m.pos.z - 8.0f };
+                        const auto top = SurfaceScanner::CastSolidRay(world, filter, from, to, false);
+                        if (!top.hit || top.point.z < lowZ || top.point.z > highZ) {
+                            continue;
+                        }
+                        // The highest plausible surface: a railing's own top, not the
+                        // step beside it.
+                        if (!surfaceKnown || top.point.z > bestZ) {
+                            bestZ = top.point.z;
+                            bestRef = top.ref;
+                            surfaceKnown = true;
+                        }
+                    }
+                    if (surfaceKnown) {
+                        surfaceZ = bestZ;
+                        topZ = bestZ - m.pos.z;
+                        // The thing it rests on is not in its way. A preset records no
+                        // support of its own, which is how the chest under a seat came
+                        // back as an object blocking the feet of the pose on it.
+                        if (bestRef && supportID == 0) {
+                            supportID = bestRef->GetFormID();
+                        }
+                    }
+                    // No sample found a surface: say nothing. The scanner validated
+                    // this spot with its own rays, and a silence here is not evidence
+                    // against it.
+                }
+            }
+
+            // Does the pose agree with the surface that is really there? Decided by
+            // what the pose allows, not by the configured limit: in the tavern the
+            // counter is at 74 and fMaxRailHeight is 74 as well.
+            const char* poseFault = nullptr;
+            if (surfaceKnown && m.kind != MarkerKind::kWallLean) {
+                const float drift = surfaceZ - m.surfacePt.z;
+                if (std::fabs(drift) > 10.0f) {
+                    const float newTop = topZ;
+                    const bool reachable = (m.kind == MarkerKind::kRailLean)
+                        ? (newTop >= 30.0f && newTop <= 78.0f)   // hands rest on it
+                        : (newTop >= cfg.minSitHeight && newTop <= cfg.maxSitHeight);
+                    if (reachable) {
+                        // Move the pose onto the surface instead of switching it off.
+                        m.surfacePt.z = surfaceZ;
+                        m.surfaceHeight = surfaceZ - m.floorZ;
+                        if (cfg.debugLog) {
+                            logger::info("[Markers] 0x{:08X} surface corrected by {:.0f} to {:.0f}",
+                                m.refID, drift, surfaceZ);
+                        }
+                        ++generation_;
+                        changed = true;
+                    } else {
+                        poseFault = "surface";
+                    }
+                }
+            }
+
+            Blocker blocker{};
+            bool clear = IsSpotClear(cell, m.pos, m.yaw, topZ, m.kind, supportID, &blocker);
+            if (poseFault) {
+                clear = false;
+                blocker.refID = supportID;
+                blocker.name = std::format("surface at {:.0f}, pose expects {:.0f}",
+                    surfaceZ, m.surfacePt.z);
+                blocker.zone = poseFault;
+            }
+            if (clear == !m.blocked) {
+                continue;  // nothing changed
+            }
+            m.blocked = !clear;
+            m.blockedByRefID = clear ? 0 : blocker.refID;
+            m.blockedByName = clear ? std::string{} : blocker.name;
+            m.blockedZone = clear ? std::string{} : blocker.zone;
+            // Switched off, never deleted: a preset keeps its place and its file, and
+            // a marker the person put there by hand stays where they put it.
+            ref->Disable();
+            if (clear) {
+                ref->Enable(false);
+            }
+            if (cfg.debugLog) {
+                if (clear) {
+                    logger::info("[Markers] 0x{:08X} is free again", m.refID);
+                } else {
+                    logger::info("[Markers] 0x{:08X} blocked: {} in the way of the {} (0x{:08X})",
+                        m.refID, blocker.name, blocker.zone, blocker.refID);
+                }
+            }
+            ++generation_;
+            changed = true;
+        }
+        // Publish when something actually changed, not merely when markers were
+        // looked at: a first look can correct a height without blocking anything.
+        if (changed) {
+            PublishSnapshotCache();
+        }
+        (void)done;
     }
 
     void MarkerManager::ClearAutoMarkers(bool releaseOccupants)

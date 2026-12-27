@@ -137,10 +137,14 @@ namespace DynamicSitAndLean
         // Editor raycast helper reusing the same solid/piercable layer filtering.
         struct EditorRayHit
         {
-            bool         hit{ false };
-            RE::NiPoint3 point{};
-            RE::NiPoint3 normal{ 0.0f, 0.0f, 1.0f };
-            float        distance{ 0.0f };
+            bool               hit{ false };
+            RE::NiPoint3       point{};
+            RE::NiPoint3       normal{ 0.0f, 0.0f, 1.0f };
+            float              distance{ 0.0f };
+            // What the ray landed on. A preset marker records no support of its own,
+            // so this is the only way to know that the chest under a seat is the seat
+            // rather than an object in the way of it.
+            RE::TESObjectREFR* ref{ nullptr };
         };
 
         static EditorRayHit CastSolidRay(

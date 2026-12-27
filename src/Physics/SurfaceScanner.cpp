@@ -441,6 +441,7 @@ namespace DynamicSitAndLean
         out.point = rh.point;
         out.normal = rh.hit ? rh.normal : RE::NiPoint3{ 0.0f, 0.0f, 1.0f };
         out.distance = rh.distance;
+        out.ref = rh.ref;
         return out;
     }
 
@@ -777,6 +778,22 @@ namespace DynamicSitAndLean
             }
         }
 
+        // A ladder on the upper floor of a tavern offered a seat with nothing to sit
+        // on. Judged by the shape of what the ray landed on, not by its name, so the
+        // rule holds for the ladders and poles of other mods too.
+        if (auto* topBase = topHit.ref ? topHit.ref->GetBaseObject() : nullptr) {
+            const auto& bd = topBase->boundData;
+            const float sc = std::clamp(topHit.ref->GetScale(), 0.05f, 10.0f);
+            if (IsThinTallSupport(
+                    static_cast<float>(bd.boundMax.x - bd.boundMin.x) * sc,
+                    static_cast<float>(bd.boundMax.y - bd.boundMin.y) * sc,
+                    static_cast<float>(bd.boundMax.z - bd.boundMin.z) * sc)) {
+                RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kUneven, cfg,
+                    DescribeRef(topHit.ref).c_str());
+                return false;
+            }
+        }
+
         const float seatH = topHit.point.z - floorZ;
         if (seatH < cfg.minSitHeight || seatH > cfg.maxSitHeight) {
             RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kHeight, cfg);
@@ -798,7 +815,8 @@ namespace DynamicSitAndLean
         std::uint16_t navFlags = 0;
         const char* filterReason = nullptr;
         std::string filterDetail;
-        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kSit, cfg, filterReason, &filterDetail)) {
+        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kSit, Math::HeadingYawFromDir(outN.x, outN.y),
+                topHit.ref ? topHit.ref->GetFormID() : 0, cfg, filterReason, &filterDetail)) {
             RecordReject(MarkerKind::kSit, topHit.point, sideHit.normal, MapFilterReason(filterReason), cfg,
                 filterDetail.empty() ? filterReason : filterDetail.c_str());
             return false;
@@ -829,6 +847,24 @@ namespace DynamicSitAndLean
             seatCenter - tangent * 12.0f,
             seatCenter - outN * 6.0f
         };
+        // Is there anything at all behind the seat? A stair tread backs onto the next
+        // riser, a barrel onto its own side; a ladder rung backs onto the open stairwell.
+        // Any hit passes, at any height: this only asks whether the seat has a back at
+        // all, so it cannot cost the walkway seats that pass today.
+        {
+            const Math::Vec3 behind = seatCenter - outN * 16.0f;
+            const RayHit bh = RayCastSolid(
+                world, filterInfo,
+                { behind.x, behind.y, topHit.point.z + 20.0f },
+                { behind.x, behind.y, topHit.point.z - 40.0f },
+                false, rayCounter);
+            if (!bh.hit) {
+                RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kUneven, cfg,
+                    "nothing behind the seat");
+                return false;
+            }
+        }
+
         for (const auto& cp : companions) {
             const RayHit ch = RayCastSolid(
                 world, filterInfo,
@@ -851,6 +887,71 @@ namespace DynamicSitAndLean
             if (!IsRayClearCounted(world, filterInfo, Math::ToNi(hp), { hp.x, hp.y, topHit.point.z + cfg.minHeadroom }, rayCounter)) {
                 RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kHeadroom, cfg);
                 return false;
+            }
+        }
+
+        // A seat hanging on the side edge of the top tread of a steep open stair. It
+        // passes the ladder rule (a stair is not thin) and the one behind the seat (a
+        // landing is behind it), so it is measured instead: floor under both feet,
+        // the seat present across its own width, and ground that does not fall away.
+        {
+            auto probeZ = [&](float fwdOff, float sideOff, float fromAbove, float toBelow) {
+                const Math::Vec3 at = Math::Vec3{ markerPos.x, markerPos.y, 0.0f } +
+                                      outN * fwdOff + tangent * sideOff;
+                const RayHit h = RayCastSolid(
+                    world, filterInfo,
+                    { at.x, at.y, markerPos.z + fromAbove },
+                    { at.x, at.y, markerPos.z - toBelow },
+                    false, rayCounter);
+                return h.hit ? (h.point.z - markerPos.z) : kNoSurface;
+            };
+
+            SeatFooting footing{};
+            footing.floorLeft = probeZ(36.0f, -20.0f, 40.0f, 240.0f);
+            footing.floorRight = probeZ(36.0f, 20.0f, 40.0f, 240.0f);
+            footing.seatLeft = probeZ(8.0f, -12.0f, 60.0f, 240.0f);
+            footing.seatRight = probeZ(8.0f, 12.0f, 60.0f, 240.0f);
+            footing.seatCentre = topHit.point.z - markerPos.z;
+            footing.floorNear = probeZ(36.0f, 0.0f, 40.0f, 240.0f);
+            footing.floorFar = probeZ(96.0f, 0.0f, 40.0f, 240.0f);
+            // Nothing at all far ahead is open air, not a drop to measure; the
+            // approach test above has already vouched for the ground nearby.
+            if (footing.floorFar == kNoSurface) {
+                footing.floorFar = footing.floorNear;
+            }
+            if (const char* fault = SeatFootingFault(footing)) {
+                RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kUneven, cfg, fault);
+                return false;
+            }
+        }
+
+        // Is the sitter's back inside a post? Four seats in Solitude stood on the
+        // stone plinth of a thick wooden post, and the headroom rays go straight up
+        // past it. Horizontal rays at torso and shoulder height find it. A hit well
+        // behind the marker is only a back rest and is welcome; a hit from just
+        // behind the spine forward is the sitter's own chest in the wood.
+        {
+            constexpr float kFrontLimit = 16.0f;   // ahead of the marker
+            constexpr float kBackLimit = -8.0f;    // and just behind it
+            for (const float h : { 50.0f, 72.0f }) {
+                for (const float sideOff : { -10.0f, 0.0f, 10.0f }) {
+                    const Math::Vec3 at = Math::Vec3{ markerPos.x, markerPos.y, markerPos.z + h } +
+                                          tangent * sideOff;
+                    const Math::Vec3 rayFrom = at + outN * 30.0f;
+                    const Math::Vec3 rayTo = at - outN * 30.0f;
+                    const RayHit th = RayCastSolid(
+                        world, filterInfo, Math::ToNi(rayFrom), Math::ToNi(rayTo), false, rayCounter);
+                    if (!th.hit) {
+                        continue;
+                    }
+                    const float fwd = (th.point.x - markerPos.x) * outN.x +
+                                      (th.point.y - markerPos.y) * outN.y;
+                    if (fwd <= kFrontLimit && fwd >= kBackLimit) {
+                        RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kBlocked, cfg,
+                            "solid at torso height where the sitter would be");
+                        return false;
+                    }
+                }
             }
         }
 
@@ -921,7 +1022,8 @@ namespace DynamicSitAndLean
         std::uint16_t navFlags = 0;
         const char* filterReason = nullptr;
         std::string filterDetail;
-        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, wallHit.point, MarkerKind::kWallLean, cfg, filterReason, &filterDetail)) {
+        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, wallHit.point, MarkerKind::kWallLean, Math::HeadingYawFromDir(outN.x, outN.y),
+                wallHit.ref ? wallHit.ref->GetFormID() : 0, cfg, filterReason, &filterDetail)) {
             RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, MapFilterReason(filterReason), cfg,
                 filterDetail.empty() ? filterReason : filterDetail.c_str());
             return false;
@@ -1004,6 +1106,22 @@ namespace DynamicSitAndLean
             RecordReject(MarkerKind::kRailLean, railHit.point, railHit.normal, RejectReason::kHazard, cfg, DescribeRef(railHit.ref).c_str());
             return false;
         }
+        // A heap of logs has a top edge at about the right height and air behind it,
+        // so the probes below are satisfied; it is simply not something to put your
+        // hands on.
+        if (auto* railBase = railHit.ref ? railHit.ref->GetBaseObject() : nullptr) {
+            const char* edid = railBase->GetFormEditorID();
+            const char* model = nullptr;
+            if (const auto* m = skyrim_cast<RE::TESModel*>(railBase)) {
+                model = m->GetModel();
+            }
+            if ((edid && *edid && IsPoorHandrailModel(edid)) ||
+                (model && *model && IsPoorHandrailModel(model))) {
+                RecordReject(MarkerKind::kRailLean, railHit.point, railHit.normal, RejectReason::kHazard, cfg,
+                    DescribeRef(railHit.ref).c_str());
+                return false;
+            }
+        }
         // A rail is a long narrow top edge with empty space behind it. A barrel or
         // a chest of drawers satisfies every probe below - flat top at the right
         // height, air behind - so it has to be ruled out by what it is.
@@ -1053,7 +1171,8 @@ namespace DynamicSitAndLean
         std::uint16_t navFlags = 0;
         const char* filterReason = nullptr;
         std::string filterDetail;
-        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kRailLean, cfg, filterReason, &filterDetail)) {
+        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kRailLean, Math::HeadingYawFromDir(outN.x, outN.y),
+                topHit.ref ? topHit.ref->GetFormID() : 0, cfg, filterReason, &filterDetail)) {
             RecordReject(MarkerKind::kRailLean, topHit.point, railHit.normal, MapFilterReason(filterReason), cfg,
                 filterDetail.empty() ? filterReason : filterDetail.c_str());
             return false;

@@ -2,6 +2,7 @@
 
 #include "Core/Settings.h"
 #include "Physics/SurfaceScanner.h"
+#include "World/SpotClearance.h"
 
 namespace DynamicSitAndLean
 {
@@ -40,6 +41,16 @@ namespace DynamicSitAndLean
         RE::FormID          reservedNpcID{ 0 };
         std::uint64_t       reservedUntilMs{ 0 };
         std::string         reservedName;
+
+        // An object stands where this pose would be. The marker keeps its place and
+        // its preset: it is switched off, not deleted, and comes back when the
+        // object is moved away. A preset the person placed by hand is blocked too,
+        // but the editor shows why rather than quietly dropping it.
+        bool                blocked{ false };
+        RE::FormID          blockedByRefID{ 0 };
+        std::string         blockedByName;
+        std::string         blockedZone;
+        std::uint64_t       nextClearCheckMs{ 0 };
     };
 
     class MarkerManager
@@ -101,10 +112,34 @@ namespace DynamicSitAndLean
             const RE::NiPoint3& markerPos,
             const RE::NiPoint3& surfacePt,
             MarkerKind kind,
+            // Which way the pose faces, and the reference it rests on - both needed
+            // to ask whether an object is in the way, since the zones are measured
+            // in the marker's own axes and the support itself is not an obstacle.
+            float yaw,
+            RE::FormID supportRefID,
             const SettingsData& cfg,
             const char*& outReason,
             // Optional: the filter's own words, where it has any worth reading.
             std::string* outDetail = nullptr);
+
+        // The one test both the automatic scanner and the presets go through. topZ
+        // is the height of the surface under the hands or the seat, relative to the
+        // marker's own position.
+        struct Blocker
+        {
+            RE::FormID  refID{ 0 };
+            std::string name;
+            std::string zone;
+        };
+
+        bool IsSpotClear(
+            RE::TESObjectCELL* cell,
+            const RE::NiPoint3& markerPos,
+            float yaw,
+            float topZ,
+            MarkerKind kind,
+            RE::FormID supportRefID,
+            Blocker* outBlocker = nullptr);
 
         bool SpawnMarker(RE::TESObjectCELL* cell, const CandidateSpot& spot, const SettingsData& cfg);
         void Tick(float dtSec, const SettingsData& cfg);
@@ -170,6 +205,9 @@ namespace DynamicSitAndLean
         void MarkUsed(RE::FormID refID);
         bool IsOurMarker(RE::FormID refID) const;
         std::uint64_t GetGeneration() const noexcept { return generation_; }
+        // How many small statics are being treated as objects. Reported so a live
+        // test can tell this rule's effect on the counts from everything else's.
+        int GetSmallStaticObstacleCount() const noexcept;
 
         std::vector<ActiveMarker> GetSnapshot() const;
 
@@ -191,10 +229,25 @@ namespace DynamicSitAndLean
                 float        topZ{ 0.0f };
             };
             std::vector<WaterVolume>  waters;
-            // Loose objects: a seat with a hammer or a tankard on it looks wrong
-            // when somebody sits through it.
-            std::vector<RE::NiPoint3> clutter;
+            // Objects near a pose, as boxes rather than points. A point was the old
+            // rule and it got the tavern wrong both ways: a wide wheel of cheese 39
+            // units out was ignored while a small goblet 21 units out blocked a spot.
+            struct Obstacle
+            {
+                RE::NiPoint3  centre{};
+                float         halfX{ 0.0f };
+                float         halfY{ 0.0f };
+                float         halfZ{ 0.0f };
+                float         yaw{ 0.0f };
+                RE::FormID    refID{ 0 };
+                std::string   name;
+                bool          smallStatic{ false };
+            };
+            std::vector<Obstacle>     obstacles;
             bool                      refsScanned{ false };
+            // When the objects were last read. Things get picked up, dropped and
+            // moved, and a cache built once on cell load never notices.
+            std::uint64_t             refsScannedMs{ 0 };
             bool                      anchorsQueued{ false };
         };
 
@@ -214,6 +267,14 @@ namespace DynamicSitAndLean
         void DestroyRef(RE::FormID refID, bool releaseOccupant, RE::ObjectRefHandle handle = {});
         void RefreshOccupancy(const SettingsData& cfg);
         void EvictFarOrOld(const RE::NiPoint3& playerPos, const SettingsData& cfg);
+        // Markers near the player are asked again whether their space is still
+        // free, a few per tick, so a tankard put down or picked up is noticed.
+        void RecheckClearanceNearPlayer(const RE::NiPoint3& playerPos, const SettingsData& cfg);
+        // Re-reads just the objects of one cell. Kept apart from EnsureCellCache so a
+        // refresh cannot duplicate the doors, fires and water it also collects.
+        void RefreshObstacles(RE::TESObjectCELL* cell, CellCache& cache);
+        bool AppendObstacle(
+            RE::TESObjectREFR* ref, RE::TESBoundObject* base, std::uint8_t formType, CellCache& cache);
 
         RE::TESFurniture* sitBase_{ nullptr };
         RE::TESFurniture* wallBase_{ nullptr };

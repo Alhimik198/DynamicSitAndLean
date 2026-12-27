@@ -3,6 +3,7 @@
 #include "Core/Settings.h"
 #include "World/NavMeshValidator.h"
 #include "World/PresetData.h"
+#include "World/SpotClearance.h"
 
 #include <cassert>
 #include <cmath>
@@ -781,6 +782,177 @@ namespace
 
     // Live session: a 354-unit walk ended as "Walk cancelled/timeout" at 16 s flat,
     // a limit set back when the reach was 400.
+    // The tavern report: a wheel of cheese 39 units out blocked nothing under the
+    // old centre-and-radius rule, while a goblet 21 units out blocked a spot. Size
+    // is what decides, so these tests are about extents, not distances.
+    // A ladder on the upper floor of a tavern offered a seat with nothing to sit on.
+    // The rule is about shape, so these are the shapes, not the names.
+    // The probe went a fixed 12 units out, which fitted one tavern preset whose
+    // surface is 18 away and missed every automatic railing, which records 36.
+    // A seat on the side edge of the top tread of a steep open stair. The numbers
+    // are the live measurement: the bad seat in the tavern against eighteen good ones.
+    void TestPoorHandrail()
+    {
+        using DynamicSitAndLean::IsPoorHandrailModel;
+
+        Check(IsPoorHandrailModel("Clutter\\FirewoodPileLarge01.nif"), "a pile of logs is no handrail");
+        Check(IsPoorHandrailModel("rubblepile02"), "nor a pile of rubble");
+        Check(!IsPoorHandrailModel("Architecture\\WRFence01.nif"), "a fence is");
+        Check(!IsPoorHandrailModel("firewood01"), "and a single log is not a pile");
+    }
+
+    void TestSeatFooting()
+    {
+        using DynamicSitAndLean::SeatFooting;
+        using DynamicSitAndLean::SeatFootingFault;
+
+        // A good seat: floor level under both feet, the seat there across its width.
+        SeatFooting good{};
+        good.floorLeft = -4.0f;
+        good.floorRight = -6.0f;
+        good.seatLeft = 34.0f;
+        good.seatRight = 34.0f;
+        good.seatCentre = 34.0f;
+        good.floorNear = -5.0f;
+        good.floorFar = -9.0f;
+        Check(SeatFootingFault(good) == nullptr, "a seat with floor under it passes");
+
+        // The tavern stair: one foot over the stairwell at -177, the seat missing at
+        // its own width, and 61 of drop ahead. Each sign alone should be enough.
+        SeatFooting bad = good;
+        bad.floorRight = -177.0f;
+        Check(SeatFootingFault(bad) != nullptr, "a foot hanging over a stairwell fails");
+
+        SeatFooting noSeat = good;
+        noSeat.seatRight = -226.0f;
+        Check(SeatFootingFault(noSeat) != nullptr, "a seat missing at its own width fails");
+
+        SeatFooting steep = good;
+        steep.floorNear = -7.0f;
+        steep.floorFar = -68.0f;
+        Check(SeatFootingFault(steep) != nullptr, "ground falling away by 61 fails");
+
+        // The margins the measurement left: no good seat was below -10 under a foot,
+        // and none dropped more than 37 ahead.
+        SeatFooting edge = good;
+        edge.floorLeft = -10.0f;
+        edge.floorNear = 0.0f;
+        edge.floorFar = -37.0f;
+        Check(SeatFootingFault(edge) == nullptr, "the worst good seat measured still passes");
+
+        // One good crate falls off at side 20, which is why the seat is sampled at 12.
+        SeatFooting crate = good;
+        crate.seatLeft = 34.0f - 15.0f;
+        Check(SeatFootingFault(crate) == nullptr, "a seat 15 lower at its edge is still a seat");
+    }
+
+    void TestSurfaceProbePoints()
+    {
+        using namespace DynamicSitAndLean::Clearance;
+
+        // A marker at the origin facing +Y (yaw 0) with its surface 36 ahead.
+        const auto far_ = SurfaceProbePoints(0.0f, 0.0f, 0.0f, 0.0f, 36.0f);
+        Check(!far_.empty(), "there is at least one probe point");
+        Check(Near(far_.front().x, 0.0f, 0.01f) && Near(far_.front().y, 36.0f, 0.01f),
+              "the first probe sits on the recorded surface, 36 out");
+        Check(far_.size() >= 5, "and a ring around it, because a railing is thin");
+
+        // The tavern preset: 18 out, and the probe follows it there too.
+        const auto near_ = SurfaceProbePoints(0.0f, 0.0f, 0.0f, 0.0f, 18.0f);
+        Check(Near(near_.front().y, 18.0f, 0.01f), "18 out is probed at 18, not at 12");
+
+        // Facing +X, surface 36 out: the frame rotates with the marker.
+        const auto east = SurfaceProbePoints(100.0f, 50.0f, 1.5707964f, 136.0f, 50.0f);
+        Check(Near(east.front().x, 136.0f, 0.01f) && Near(east.front().y, 50.0f, 0.01f),
+              "a marker facing east probes east");
+
+        // Nothing recorded: fall back to a step outward, never the marker's own feet.
+        const auto none = SurfaceProbePoints(0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        Check(none.front().y > 1.0f, "with no surface recorded the probe still steps out");
+    }
+
+    void TestThinTallSupport()
+    {
+        using DynamicSitAndLean::IsThinTallSupport;
+
+        Check(IsThinTallSupport(44.0f, 16.0f, 220.0f), "a ladder is thin and tall");
+        Check(IsThinTallSupport(14.0f, 14.0f, 180.0f), "so is a post");
+        Check(!IsThinTallSupport(34.0f, 34.0f, 60.0f), "a barrel is not");
+        Check(!IsThinTallSupport(40.0f, 40.0f, 120.0f), "nor is a tall crate");
+        Check(!IsThinTallSupport(300.0f, 18.0f, 20.0f), "nor a long low kerb");
+        Check(!IsThinTallSupport(16.0f, 16.0f, 30.0f), "nor a short narrow stump");
+        Check(!IsThinTallSupport(0.0f, 0.0f, 0.0f), "and nothing measured decides nothing");
+
+        using DynamicSitAndLean::IsSmallStatic;
+        Check(IsSmallStatic(50.0f, 12.0f, 60.0f), "a shield is a small static");
+        Check(IsSmallStatic(90.0f, 8.0f, 10.0f), "so is a sword lying down");
+        Check(!IsSmallStatic(256.0f, 256.0f, 8.0f), "a floor tile is not");
+        Check(!IsSmallStatic(400.0f, 20.0f, 20.0f), "nor a run of trim");
+        Check(!IsSmallStatic(80.0f, 80.0f, 80.0f), "nor a block thick in every direction");
+    }
+
+    void TestSpotClearance()
+    {
+        using namespace DynamicSitAndLean::Clearance;
+
+        // Two squares side by side, touching but not overlapping.
+        Check(!RectsOverlap(0.0f, 0.0f, 10.0f, 10.0f, 0.0f,
+                            21.0f, 0.0f, 10.0f, 10.0f, 0.0f),
+              "boxes 21 apart with 10+10 reach do not overlap");
+        Check(RectsOverlap(0.0f, 0.0f, 10.0f, 10.0f, 0.0f,
+                           19.0f, 0.0f, 10.0f, 10.0f, 0.0f),
+              "boxes 19 apart do overlap");
+        // Rotated 45 degrees a square reaches 14.1 along the axis instead of 10, so
+        // at a gap of 23 the turned box touches where the square one does not.
+        Check(!RectsOverlap(0.0f, 0.0f, 10.0f, 10.0f, 0.0f,
+                            23.0f, 0.0f, 10.0f, 10.0f, 0.0f),
+              "two squares 23 apart stay clear");
+        Check(RectsOverlap(0.0f, 0.0f, 10.0f, 10.0f, 0.0f,
+                           23.0f, 0.0f, 10.0f, 10.0f, 0.7853982f),
+              "but a box turned 45 degrees reaches in");
+        Check(!RectsOverlap(0.0f, 0.0f, 10.0f, 10.0f, 0.0f,
+                            26.0f, 0.0f, 10.0f, 10.0f, 0.7853982f),
+              "and 26 is past even its corner");
+
+        // The railing in the tavern: the counter top is 74 above the marker, and the
+        // wine, the cheese and the bread stand on it between 21 and 39 units out.
+        const auto rail = VolumesForRailLean(74.0f);
+        auto onCounter = [&](float fwd, float side, float half) {
+            Obstacle o{ fwd, side, half, half, 0.0f, 74.0f, 74.0f + 12.0f };
+            for (const auto& v : rail) {
+                if (Overlaps(v, o)) { return ZoneName(v.zone); }
+            }
+            return std::string_view{ "none" };
+        };
+        Check(onCounter(-21.0f, 11.0f, 5.0f) == "hands", "the wine bottle is under the hands");
+        Check(onCounter(-24.0f, -38.0f, 6.0f) == "hands", "the bread is too");
+        // The cheese wheel's centre is 39 out, past the 25-unit zone, but it is wide.
+        Check(onCounter(-39.0f, -5.0f, 18.0f) == "hands", "the wide cheese wheel still reaches in");
+        Check(onCounter(-39.0f, -5.0f, 4.0f) == "none", "something small in the same place does not");
+
+        // A basket on the floor in front of a wall lean: its centre is at z 1, which
+        // a floor test would dismiss, but it stands 30 tall.
+        const auto wall = VolumesForWallLean();
+        Obstacle basket{ -1.0f, -8.0f, 14.0f, 14.0f, 0.0f, 1.0f, 31.0f };
+        Check(Overlaps(wall.front(), basket), "a basket under the feet blocks a wall lean");
+        Obstacle rug{ 0.0f, 0.0f, 60.0f, 60.0f, 0.0f, -1.0f, 2.0f };
+        Check(!Overlaps(wall.front(), rug), "a rug does not");
+
+        // A tall object standing on a seat: the old 25-unit ceiling missed it.
+        const auto sit = VolumesForSit(0.0f);
+        Obstacle candlestick{ 0.0f, 0.0f, 4.0f, 4.0f, 0.0f, 0.0f, 48.0f };
+        Check(Overlaps(sit.front(), candlestick), "a tall object on the seat blocks it");
+
+        // Marker frame: an object straight ahead of a marker facing +X (yaw 90).
+        Obstacle out{};
+        ToMarkerFrame(100.0f, 200.0f, 50.0f, 1.5707964f,
+                      130.0f, 200.0f, 60.0f, 5.0f, 5.0f, 10.0f, 1.5707964f, out);
+        Check(Near(out.fwd, 30.0f, 0.01f), "30 units along the marker's facing is fwd 30");
+        Check(Near(out.side, 0.0f, 0.01f), "and no sideways offset");
+        Check(Near(out.zMin, 0.0f, 0.01f) && Near(out.zMax, 20.0f, 0.01f),
+              "the object's own height becomes the z span");
+    }
+
     void TestWalkTimeout()
     {
         using DynamicSitAndLean::WalkTimeoutForDistance;
@@ -848,6 +1020,11 @@ int main()
     TestFalseTokenMatches();
     TestClutteredSeat();
     TestWalkTimeout();
+    TestSpotClearance();
+    TestThinTallSupport();
+    TestSurfaceProbePoints();
+    TestSeatFooting();
+    TestPoorHandrail();
     if (g_failures > 0) {
         std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
         return 1;

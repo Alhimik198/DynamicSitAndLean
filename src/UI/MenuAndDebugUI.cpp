@@ -55,6 +55,7 @@ namespace DynamicSitAndLean::UI
             float        floorZ{ 0.0f };
             bool         occupied{ false };
             bool         reserved{ false };
+            bool         blocked{ false };
             bool         isPreset{ false };
             std::string  occupantName;
         };
@@ -319,6 +320,10 @@ namespace DynamicSitAndLean::UI
             const float maxDSq = cfg.debugMaxDistance * cfg.debugMaxDistance;
 
             for (const auto& m : snap.markers) {
+                // Switched off because an object is in the way: nobody can use it, so
+                // drawing it here says the opposite of the truth. The editor is where
+                // a blocked marker is shown, greyed and with the reason.
+                if (m.blocked) continue;
                 if (m.kind == MarkerKind::kSit && !cfg.debugShowSit) continue;
                 if (m.kind == MarkerKind::kWallLean && !cfg.debugShowWall) continue;
                 if (m.kind == MarkerKind::kRailLean && !cfg.debugShowRail) continue;
@@ -805,6 +810,7 @@ namespace DynamicSitAndLean::UI
             dm.surfaceHeight = m.surfaceHeight;
             dm.floorZ = m.floorZ;
             dm.occupied = static_cast<bool>(m.occupiedBy);
+            dm.blocked = m.blocked;
             dm.reserved = !dm.occupied && static_cast<bool>(m.reservedBy);
             dm.isPreset = (m.source == MarkerSource::kPreset);
             dm.occupantName = dm.occupied ? m.occupantName : m.reservedName;

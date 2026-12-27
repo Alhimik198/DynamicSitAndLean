@@ -577,6 +577,69 @@ namespace DynamicSitAndLean
         return false;
     }
 
+    const char* SeatFootingFault(const SeatFooting& f) noexcept
+    {
+        // Both feet need floor under them. On the bad seat one side read -7 and the
+        // other -177: the second foot hangs over the stairwell. No good seat was
+        // ever below -10 on either side.
+        constexpr float kFootDrop = -24.0f;
+        if (f.floorLeft < kFootDrop || f.floorRight < kFootDrop) {
+            return "no floor under one foot";
+        }
+
+        // The seat has to be there across its width, not only on the centre line.
+        // Compared against the seat the rays already found rather than against a
+        // fixed height, so this holds wherever the marker sits relative to it.
+        constexpr float kSeatSpread = 20.0f;
+        if (std::fabs(f.seatLeft - f.seatCentre) > kSeatSpread ||
+            std::fabs(f.seatRight - f.seatCentre) > kSeatSpread) {
+            return "the seat is not there at its own width";
+        }
+
+        // And the ground should not fall away in front: 61 on the bad seat, at most
+        // 37 on any good one.
+        constexpr float kSteepDrop = 45.0f;
+        if (f.floorNear - f.floorFar >= kSteepDrop) {
+            return "the ground falls away in front";
+        }
+        return nullptr;
+    }
+
+    bool IsSmallStatic(float extentX, float extentY, float extentZ) noexcept
+    {
+        if (extentX <= 0.0f || extentY <= 0.0f || extentZ <= 0.0f) {
+            return false;
+        }
+        // A shield is about 50 across, a sword 90 long and thin. A wall panel, a
+        // floor tile or a trim run is longer than this in at least one direction.
+        return extentX <= 100.0f && extentY <= 100.0f && extentZ <= 100.0f &&
+               std::min({ extentX, extentY, extentZ }) <= 40.0f;
+    }
+
+    bool IsThinTallSupport(float extentX, float extentY, float extentZ) noexcept
+    {
+        const float narrow = std::min(extentX, extentY);
+        if (narrow <= 0.0f || extentZ <= 0.0f) {
+            return false;  // nothing measured, so nothing to conclude
+        }
+        // A seat needs something like 24 units of depth under it. A ladder is about
+        // 16 deep and two metres tall; the height is what tells it from a kerb.
+        return narrow < 24.0f && extentZ > 100.0f && extentZ > narrow * 2.5f;
+    }
+
+    bool IsBodyBlockingFormType(std::uint8_t formType) noexcept
+    {
+        switch (formType) {
+        case 24:  // ACTI  activator with a body
+        case 28:  // CONT  barrel, crate, sack
+        case 39:  // FLOR  harvestable plant
+        case 40:  // FURN  furniture
+            return true;
+        default:
+            return IsClutterFormType(formType);
+        }
+    }
+
     bool IsClutterFormType(std::uint8_t formType) noexcept
     {
         // RE::FormType values, in decimal.
@@ -599,6 +662,19 @@ namespace DynamicSitAndLean
             // not something lying on a seat.
             return false;
         }
+    }
+
+    bool IsPoorHandrailModel(std::string_view text) noexcept
+    {
+        static constexpr std::array<std::string_view, 5> kHeaps{
+            "firewoodpile", "woodpile", "logpile", "rubblepile", "haypile"
+        };
+        for (const auto& tok : kHeaps) {
+            if (ContainsAsciiCI(text, tok)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool IsClutteredSeatModel(std::string_view text) noexcept

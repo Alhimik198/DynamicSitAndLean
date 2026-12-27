@@ -164,7 +164,52 @@ namespace DynamicSitAndLean
     //  - the seat itself: a smith's workbench has its press modelled into the nif,
     //    so no separate reference exists to find and the model has to be named.
     bool         IsClutterFormType(std::uint8_t formType) noexcept;
+
+    // Things that are not loose clutter but still occupy the space a pose needs: a
+    // sack (CONT 28), a chair (FURN 40), a plant (FLOR 39) or an activator with a
+    // body (ACTI 24). A live report found a large sack right in front of a wall
+    // lean, and nothing looked at it because it is none of the types above.
+    bool         IsBodyBlockingFormType(std::uint8_t formType) noexcept;
+
+    // A ladder, a post or a pole: something tall whose footprint is too narrow in one
+    // direction to sit on. Shape, not a list of names, so it also covers the ladders
+    // and poles of mods. A stair walkway, a barrel, a crate or a chair is never thin
+    // in both senses; a low narrow ledge stays allowed, because it is not tall.
+    bool         IsThinTallSupport(float extentX, float extentY, float extentZ) noexcept;
+
+    // A static small enough to be a thing rather than a piece of the building. A mod
+    // placed shields and weapons around a crate as plain statics, and nothing saw
+    // them. Walls, floors and trims are long in at least one direction, so size is
+    // what tells them apart.
+    bool         IsSmallStatic(float extentX, float extentY, float extentZ) noexcept;
+
+    // A seat hanging on the side edge of the top tread of a steep open stair. Both
+    // earlier rules pass it: the stair is not thin and tall, and there is a landing
+    // behind it. Measured in a live test against eighteen good seats, three things
+    // tell it apart, and all of them are heights from rays cast downward.
+    //
+    // Everything is relative to the marker's own z. A sample that hit nothing should
+    // be passed as kNoSurface.
+    inline constexpr float kNoSurface = -10000.0f;
+
+    struct SeatFooting
+    {
+        float floorLeft{ 0.0f };   // fwd 36, side -20
+        float floorRight{ 0.0f };  // fwd 36, side +20
+        float seatLeft{ 0.0f };    // fwd 8, side -12
+        float seatRight{ 0.0f };   // fwd 8, side +12
+        float seatCentre{ 0.0f };  // the seat the rays already found
+        float floorNear{ 0.0f };   // fwd 36
+        float floorFar{ 0.0f };    // fwd 96
+    };
+
+    // Returns the reason it is not a seat, or nullptr when it is one.
+    const char*  SeatFootingFault(const SeatFooting& f) noexcept;
     bool         IsClutteredSeatModel(std::string_view text) noexcept;
+
+    // Not something to rest your hands on: a loose heap rather than a rail or a
+    // ledge. A live test found a rail leaning on a pile of firewood logs.
+    bool         IsPoorHandrailModel(std::string_view text) noexcept;
 
     // Form types that must never become a RAIL lean surface. Takes the raw
     // RE::FormType value so it stays unit-testable without Skyrim headers.

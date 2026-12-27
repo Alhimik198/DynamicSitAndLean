@@ -1,6 +1,8 @@
 #include "PCH.h"
 #include "Telemetry.h"
 
+#include "Version.h"
+
 #include "AI/IdleDirector.h"
 #include "Core/MathUtils.h"
 #include "Physics/SurfaceScanner.h"
@@ -209,7 +211,8 @@ namespace DynamicSitAndLean
     void Telemetry::RebuildJson(const SettingsData& cfg)
     {
         nlohmann::json root;
-        root["version"] = "1.3.0";
+        // Was a literal "1.3.0" and went stale nine versions ago.
+        root["version"] = std::string{ Version::STRING };
         root["snapshot"] = ++snapshotCounter_;
         root["ready"] = true;
 
@@ -248,7 +251,8 @@ namespace DynamicSitAndLean
             j["source"] = SourceName(m.source);
             // There is no persistent "candidate" object: a spot either becomes a
             // marker or is rejected, and the rejections are listed below.
-            j["state"] = static_cast<bool>(m.occupiedBy) ? "occupied"
+            j["state"] = m.blocked ? "blocked"
+                : static_cast<bool>(m.occupiedBy) ? "occupied"
                 : (static_cast<bool>(m.reservedBy) && nowMs < m.reservedUntilMs) ? "reserved"
                 : "active";
             j["pos"] = Point(m.pos);
@@ -282,6 +286,19 @@ namespace DynamicSitAndLean
             // for by a live test looking for a water bit; CommonLibSSE names none,
             // so the number is reported and nothing is inferred from it.
             j["navFlags"] = m.navFlags;
+            // Switched off because an object stands where the pose would be. The
+            // marker and its preset are kept, so this can go back to null by itself
+            // once the object is moved.
+            j["blocked"] = m.blocked;
+            if (m.blocked) {
+                j["blockedBy"] = nlohmann::json{
+                    { "refId", m.blockedByRefID },
+                    { "name", m.blockedByName },
+                    { "zone", m.blockedZone }
+                };
+            } else {
+                j["blockedBy"] = nullptr;
+            }
             // Not measured: reporting a number here would mean firing extra rays,
             // which would change what the scan costs. Left explicit rather than faked.
             j["clearance"] = nullptr;
@@ -295,6 +312,25 @@ namespace DynamicSitAndLean
             arr.push_back(std::move(j));
         }
         root["markers"] = std::move(arr);
+        {
+            int blockedBody = 0;
+            int blockedTop = 0;
+            for (const auto& m : markers) {
+                if (!m.blocked) {
+                    continue;
+                }
+                // "body" and "feet" are where the person is; "seat" and "hands" are
+                // the surface they would use.
+                if (m.blockedZone == "body" || m.blockedZone == "feet") {
+                    ++blockedBody;
+                } else {
+                    ++blockedTop;
+                }
+            }
+            root["smallStaticObstacles"] = MarkerManager::Get().GetSmallStaticObstacleCount();
+            root["blockedBody"] = blockedBody;
+            root["blockedTop"] = blockedTop;
+        }
 
         // --- Scanning ------------------------------------------------------
         const auto stats = SurfaceScanner::Get().GetStatsSnapshot();

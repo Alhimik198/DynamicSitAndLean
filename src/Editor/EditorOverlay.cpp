@@ -271,6 +271,10 @@ namespace DynamicSitAndLean::Editor
                 if (drawKind == MarkerKind::kWallLean) col = IM_COL32(255, 175, 45, alpha);
                 else if (drawKind == MarkerKind::kRailLean) col = IM_COL32(230, 80, 235, alpha);
                 if (isOccupied) col = IM_COL32(80, 245, 120, 245);
+                // An object stands in the pose's way, so the marker is switched off.
+                // Shown rather than hidden: a preset the person placed by hand should
+                // say why it is doing nothing instead of vanishing on them.
+                if (m.blocked) col = IM_COL32(150, 150, 158, isPreset ? 200 : 110);
                 if (isHovered) col = IM_COL32(255, 255, 255, 255);
                 if (isSelected) col = IM_COL32(255, 215, 64, 255);
 
@@ -285,10 +289,15 @@ namespace DynamicSitAndLean::Editor
                     labelAnchor = { drawPos.x, drawPos.y, drawFloorZ + 92.0f };
                 }
 
-                if (isSelected || isHovered || isOccupied || isPreset) {
+                if (isSelected || isHovered || isOccupied || isPreset || m.blocked) {
                     std::string tag = std::format("[{}] {}", isPreset ? "P" : "A", KindName(drawKind));
                     if (isOccupied && !m.occupantName.empty()) {
                         tag += " · " + m.occupantName;
+                    }
+                    if (m.blocked) {
+                        tag += std::format(" · blocked: {} ({})",
+                            m.blockedByName.empty() ? "object" : m.blockedByName,
+                            m.blockedZone.empty() ? "?" : m.blockedZone);
                     }
                     DrawMarkerLabel3D(bg, cam, vw, vh, labelAnchor, col, tag);
                 }
