@@ -35,8 +35,16 @@ namespace DynamicSitAndLean
         kRussian = 1
     };
 
+    // Bumped whenever a default changes in a way an existing INI should pick up.
+    // 1 = no version key (anything written before 1.3.3).
+    // 2 = fDirectorReach default raised 260 -> 400.
+    inline constexpr int kSettingsFormatVersion = 2;
+
     struct SettingsData
     {
+        // Version of the INI this came from, so Load() can migrate stale defaults
+        // once instead of overriding a value the user chose on purpose.
+        int          formatVersion{ kSettingsFormatVersion };
         // [General]
         bool         enabled{ true };
         bool         enableSit{ true };
@@ -122,6 +130,10 @@ namespace DynamicSitAndLean
 
     void         ClampSettings(SettingsData& d) noexcept;
     SettingsData ParseIniText(std::string_view text, const SettingsData& base = {});
+
+    // Raises defaults an older INI predates. Returns true when something changed,
+    // so the caller knows to write the file back and stop migrating next time.
+    bool         MigrateSettings(SettingsData& d) noexcept;
     std::string  SerializeIniText(const SettingsData& d);
     bool         IsBlacklistedName(std::string_view text) noexcept;
 

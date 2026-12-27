@@ -38,6 +38,17 @@ namespace DynamicSitAndLean
             int                      noMarker{ 0 };
             int                      noLos{ 0 };
             int                      chanceSkip{ 0 };
+            // Three silent "continue"s used to swallow eligible actors with no
+            // counter at all, which is how a live session saw eligible=134 next to
+            // invited=0 and nothing to explain the gap.
+            int                      atLimit{ 0 };      // iMaxDirectedNPCs reached
+            int                      onCooldown{ 0 };   // fNpcCooldownSec not over
+            int                      notIdleYet{ 0 };   // stood still < fNpcIdleDelaySec
+            int                      directFail{ 0 };   // TryDirectNpc failed otherwise
+            // Distinct actors behind the counts above. The loop runs twice a second,
+            // so "eligible" counts the same person about 24 times per window.
+            int                      distinctEligible{ 0 };
+            std::vector<std::string> sampleFails;
             int                      invited{ 0 };
             int                      guided{ 0 };
             std::vector<std::string> samplePkgRejects;
@@ -91,6 +102,7 @@ namespace DynamicSitAndLean
         std::mt19937                             rng_{ std::random_device{}() };
         RE::BGSKeyword*                          npcKeyword_{ nullptr };
         DiagCounters                             diag_{};
+        std::unordered_set<RE::FormID>           diagSeen_;
         DiagCounters                             lastDiag_{};
         mutable std::mutex                       diagMutex_;
     };

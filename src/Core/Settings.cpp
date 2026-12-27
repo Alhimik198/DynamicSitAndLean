@@ -148,6 +148,9 @@ namespace DynamicSitAndLean
     SettingsData ParseIniText(std::string_view text, const SettingsData& base)
     {
         SettingsData d = base;
+        // Until the text says otherwise this is a file written before the version
+        // key existed; the parser below raises it when the key is there.
+        d.formatVersion = 1;
         std::string section;
 
         std::size_t pos = 0;
@@ -186,7 +189,11 @@ namespace DynamicSitAndLean
             }
             val = Trim(val);
 
-            if (section == "general") {
+            // A file-level key: accepted in whatever section it lands in, so moving
+            // it later cannot silently turn migration back on.
+            if (key == "isettingsversion") {
+                d.formatVersion = ParseInt(val, 1);
+            } else if (section == "general") {
                 if (key == "benabled") d.enabled = ParseBool(val, d.enabled);
                 else if (key == "benablesit") d.enableSit = ParseBool(val, d.enableSit);
                 else if (key == "benablewalllean") d.enableWallLean = ParseBool(val, d.enableWallLean);
@@ -265,6 +272,9 @@ namespace DynamicSitAndLean
             "; Settings can also be edited live via SKSE Menu Framework.\n"
             "\n"
             "[General]\n"
+            "; iSettingsVersion lets an update raise a default this file predates.\n"
+            "; Do not edit it by hand.\n"
+            "iSettingsVersion = {}\n"
             "bEnabled = {}\n"
             "bEnableSit = {}\n"
             "bEnableWallLean = {}\n"
@@ -336,6 +346,7 @@ namespace DynamicSitAndLean
             "bDebugShowArrows = {}\n"
             "bDebugShowRejected = {}\n"
             "fDebugMaxDistance = {:.1f}\n",
+            kSettingsFormatVersion,
             d.enabled ? 1 : 0,
             d.enableSit ? 1 : 0,
             d.enableWallLean ? 1 : 0,
@@ -488,6 +499,24 @@ namespace DynamicSitAndLean
             }
         }
         return false;
+    }
+
+    bool MigrateSettings(SettingsData& d) noexcept
+    {
+        if (d.formatVersion >= kSettingsFormatVersion) {
+            return false;
+        }
+        bool changed = false;
+        if (d.formatVersion < 2) {
+            // fDirectorReach was 260 and is now 400. Only lift a file that still
+            // holds the old default: a different number was chosen deliberately.
+            if (std::fabs(d.directorReach - 260.0f) < 0.5f) {
+                d.directorReach = 400.0f;
+                changed = true;
+            }
+        }
+        d.formatVersion = kSettingsFormatVersion;
+        return changed;
     }
 
     bool IsWaterName(std::string_view text) noexcept
@@ -794,7 +823,8 @@ namespace DynamicSitAndLean
         }
         std::ostringstream ss;
         ss << in.rdbuf();
-        const auto parsed = ParseIniText(ss.str(), SettingsData{});
+        auto parsed = ParseIniText(ss.str(), SettingsData{});
+        const bool migrated = MigrateSettings(parsed);
         {
             std::scoped_lock lk(mutex_);
             if (ScanParamsDiffer(data_, parsed)) {
@@ -802,6 +832,15 @@ namespace DynamicSitAndLean
             }
             data_ = parsed;
             version_.fetch_add(1, std::memory_order_release);
+        }
+        if (migrated) {
+            // Write the file back so the version key lands and the migration does
+            // not run again, leaving the user free to change the value afterwards.
+            Save(parsed);
+#ifndef DSL_UNIT_TEST
+            logger::info("[Settings] Migrated INI to format {} (fDirectorReach now {:.0f})",
+                kSettingsFormatVersion, parsed.directorReach);
+#endif
         }
 #ifndef DSL_UNIT_TEST
         logger::info(

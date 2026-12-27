@@ -1,4 +1,5 @@
 #include "Core/MathUtils.h"
+#include "World/WaterQuery.h"
 #include "Core/Settings.h"
 #include "World/NavMeshValidator.h"
 #include "World/PresetData.h"
@@ -557,6 +558,82 @@ namespace
               "template classifier still recognises Sandbox");
     }
 
+    // Live session: the brook in Whiterun is one activator whose model also holds
+    // the road, so its own bound spans the whole street. The engine's water
+    // surfaces carry a plane instead, which is what a sloping river needs.
+    void TestWaterPlaneHeight()
+    {
+        using DynamicSitAndLean::WaterHeightFromPlane;
+
+        float z = 0.0f;
+        // Flat water at z = -3600: normal (0,0,1), constant = -3600.
+        Check(WaterHeightFromPlane(0.0f, 0.0f, 1.0f, -3600.0f, 20000.0f, -7000.0f, z),
+              "a flat plane is solvable");
+        Check(std::fabs(z - (-3600.0f)) < 0.01f, "flat water keeps its height anywhere");
+
+        // Water sloping along +x: z = x - 100 means x - z = 100, normal (1,0,-1).
+        Check(WaterHeightFromPlane(1.0f, 0.0f, -1.0f, 100.0f, 500.0f, 0.0f, z),
+              "a sloping plane is solvable");
+        Check(std::fabs(z - 400.0f) < 0.01f, "slope gives a different height downstream");
+        Check(WaterHeightFromPlane(1.0f, 0.0f, -1.0f, 100.0f, 300.0f, 0.0f, z) &&
+                  std::fabs(z - 200.0f) < 0.01f,
+              "and the height follows x");
+
+        // A vertical plane has no single height: must be refused, not divided by zero.
+        Check(!WaterHeightFromPlane(1.0f, 0.0f, 0.0f, 50.0f, 10.0f, 10.0f, z),
+              "a vertical plane is refused");
+    }
+
+    void TestWaterFootprint()
+    {
+        using DynamicSitAndLean::PointInAabbXY;
+
+        // Box centred at (20803, -6655), 600 x 200 half-extents.
+        Check(PointInAabbXY(20803.0f, -6655.0f, 600.0f, 200.0f, 20803.0f, -6655.0f, 0.0f),
+              "the centre is inside");
+        Check(PointInAabbXY(20803.0f, -6655.0f, 600.0f, 200.0f, 21400.0f, -6600.0f, 0.0f),
+              "a point near the long edge is inside");
+        Check(!PointInAabbXY(20803.0f, -6655.0f, 600.0f, 200.0f, 20803.0f, -7659.0f, 0.0f),
+              "the bridge parapet 1000 units away is outside");
+        Check(PointInAabbXY(20803.0f, -6655.0f, 600.0f, 200.0f, 20803.0f, -6870.0f, 32.0f),
+              "the margin widens the footprint");
+    }
+
+    // Live session: fDirectorReach was still 260 in the user's INI, the old default,
+    // and the user does not want to open a panel to change it.
+    void TestSettingsMigration()
+    {
+        using DynamicSitAndLean::MigrateSettings;
+        using DynamicSitAndLean::ParseIniText;
+        using DynamicSitAndLean::SettingsData;
+        using DynamicSitAndLean::kSettingsFormatVersion;
+
+        // An INI written before the version key existed, holding the old default.
+        auto old = ParseIniText("[Director]\nfDirectorReach = 260\n");
+        Check(old.formatVersion == 1, "an INI with no version key is version 1");
+        Check(MigrateSettings(old), "migration reports that it changed something");
+        Check(std::fabs(old.directorReach - 400.0f) < 0.01f, "the old default is raised");
+        Check(old.formatVersion == kSettingsFormatVersion, "and the version is stamped");
+        Check(!MigrateSettings(old), "migrating twice changes nothing");
+
+        // A value the user chose must survive.
+        auto chosen = ParseIniText("[Director]\nfDirectorReach = 180\n");
+        Check(!MigrateSettings(chosen), "a deliberate value is not touched");
+        Check(std::fabs(chosen.directorReach - 180.0f) < 0.01f, "and keeps its number");
+
+        // A current file is left alone entirely.
+        auto current = ParseIniText("[General]\niSettingsVersion = 2\n[Director]\nfDirectorReach = 260\n");
+        Check(current.formatVersion == 2, "the version key is read");
+        Check(!MigrateSettings(current), "a current file needs no migration");
+        Check(std::fabs(current.directorReach - 260.0f) < 0.01f,
+              "so 260 stays when the file already knows about the change");
+
+        // The key survives a round trip through the writer.
+        const auto text = DynamicSitAndLean::SerializeIniText(SettingsData{});
+        Check(text.find("iSettingsVersion = 2") != std::string::npos,
+              "the writer stamps the version");
+    }
+
     void TestSettingsVersionAndScanDirty()
     {
         using namespace DynamicSitAndLean;
@@ -605,6 +682,9 @@ int main()
     TestFireDistanceSetting();
     TestWaterNames();
     TestPackageProcedureClassifier();
+    TestWaterPlaneHeight();
+    TestWaterFootprint();
+    TestSettingsMigration();
     if (g_failures > 0) {
         std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
         return 1;

@@ -698,10 +698,18 @@ namespace DynamicSitAndLean
                 tr.idleSec = 0.0f;
             }
 
+            diagSeen_.insert(nid);
+
             if (static_cast<int>(activeDirected_.size()) >= cfg.maxDirectedNPCs) {
+                ++diag_.atLimit;
                 continue;
             }
-            if (now < tr.cooldownUntilMs || tr.idleSec < cfg.npcIdleDelaySec) {
+            if (now < tr.cooldownUntilMs) {
+                ++diag_.onCooldown;
+                continue;
+            }
+            if (tr.idleSec < cfg.npcIdleDelaySec) {
+                ++diag_.notIdleYet;
                 continue;
             }
             std::string desc;
@@ -717,10 +725,19 @@ namespace DynamicSitAndLean
                 ++diag_.noLos;
             } else if (desc == "chance skip") {
                 ++diag_.chanceSkip;
+            } else {
+                // Everything else TryDirectNpc can refuse: marker already reserved,
+                // ActivateRef refused, CreatePackage failed. Previously invisible.
+                ++diag_.directFail;
+                if (!desc.empty() && diag_.sampleFails.size() < 4 &&
+                    std::ranges::find(diag_.sampleFails, desc) == diag_.sampleFails.end()) {
+                    diag_.sampleFails.push_back(desc);
+                }
             }
         }
 
         if (diag_.elapsedSec >= 12.0f) {
+            diag_.distinctEligible = static_cast<int>(diagSeen_.size());
             {
                 std::scoped_lock lk(diagMutex_);
                 lastDiag_ = diag_;
@@ -732,12 +749,14 @@ namespace DynamicSitAndLean
                     pkgList += diag_.samplePkgRejects[i];
                 }
                 logger::info(
-                    "[Director] Summary: high={} eligible={} pkgSkip={} otherSkip={} noMarker={} noLos={} chanceSkip={} invited={} guided={} active={} pkgSamples=[{}]",
-                    diag_.highActors, diag_.eligible, diag_.pkgSkip, diag_.otherSkip, diag_.noMarker,
-                    diag_.noLos, diag_.chanceSkip, diag_.invited, diag_.guided,
+                    "[Director] Summary: high={} eligible={} (distinct={}) pkgSkip={} otherSkip={} atLimit={} onCooldown={} notIdleYet={} noMarker={} noLos={} chanceSkip={} directFail={} invited={} guided={} active={} pkgSamples=[{}]",
+                    diag_.highActors, diag_.eligible, diag_.distinctEligible, diag_.pkgSkip, diag_.otherSkip,
+                    diag_.atLimit, diag_.onCooldown, diag_.notIdleYet, diag_.noMarker,
+                    diag_.noLos, diag_.chanceSkip, diag_.directFail, diag_.invited, diag_.guided,
                     activeDirected_.size(), pkgList);
             }
             diag_ = DiagCounters{};
+            diagSeen_.clear();
         }
 
         // Prune stale tracks for unloaded actors.

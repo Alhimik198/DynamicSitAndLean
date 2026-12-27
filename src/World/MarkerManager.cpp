@@ -1,6 +1,8 @@
 #include "PCH.h"
 #include "World/MarkerManager.h"
 
+#include "World/WaterQuery.h"
+
 #include "Core/MathUtils.h"
 #include "World/NavMeshValidator.h"
 
@@ -228,10 +230,17 @@ namespace DynamicSitAndLean
                 // Bounds ignore the reference's rotation, so take the larger of the
                 // two extents for both axes: over-covering water is the safe error.
                 const float ext = std::max({ ex, ey, 64.0f });
-                wv.halfX = ext;
-                wv.halfY = ext;
-                wv.topZ = pos.z;
-                cache.waters.push_back(wv);
+                // Only small water objects get a box. A live test found the brook
+                // in Whiterun is one activator whose model holds the road as well,
+                // so its bound spans the whole street: a box there would either
+                // miss the water or forbid the street. Large water is handled by
+                // WaterQuery, which reads the engine's own water surfaces.
+                if (ext <= 400.0f) {
+                    wv.halfX = ext;
+                    wv.halfY = ext;
+                    wv.topZ = pos.z;
+                    cache.waters.push_back(wv);
+                }
             } else if (needRefs && IsFireRef(base, ft)) {
                 // Checked before the furniture branch: a brazier is an Activator
                 // or Static, so it would otherwise fall through to the anchor
@@ -520,6 +529,14 @@ namespace DynamicSitAndLean
             }
         }
 
+        // The engine's own water surfaces, which belong to no particular cell: a
+        // river segment registered in a neighbouring cell still covers this point,
+        // and the surface carries its slope, so a sloping river reads correctly.
+        if (WaterQuery::Get().IsUnderWater(markerPos.x, markerPos.y, markerPos.z)) {
+            outReason = "water";
+            return false;
+        }
+
         // 320 is a floor, not a filter radius: water volumes are rectangles tested
         // separately, and a stream piece in a neighbouring cell still has to be in
         // the gathered set for that test to see it.
@@ -544,7 +561,7 @@ namespace DynamicSitAndLean
                     }
                 }
                 // Water first: standing in a stream is worse than standing near a
-                // door, and the check is a rectangle test, not a radius.
+                // door, and the check is a footprint test, not a radius.
                 for (const auto& wv : cit->second.waters) {
                     if (markerPos.z >= wv.topZ + 8.0f) {
                         continue;  // the spot is above the water surface

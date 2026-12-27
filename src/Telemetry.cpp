@@ -343,6 +343,15 @@ namespace DynamicSitAndLean
         dir["eligible"] = diag.eligible;
         dir["invited"] = diag.invited;
         dir["guided"] = diag.guided;
+        dir["eligibleDistinct"] = diag.distinctEligible;
+        dir["skipAtLimit"] = diag.atLimit;
+        dir["skipOnCooldown"] = diag.onCooldown;
+        dir["skipNotIdleYet"] = diag.notIdleYet;
+        dir["directFail"] = diag.directFail;
+        dir["failSamples"] = diag.sampleFails;
+        dir["idleDelaySec"] = cfg.npcIdleDelaySec;
+        dir["cooldownSec"] = cfg.npcCooldownSec;
+        dir["maxDirected"] = cfg.maxDirectedNPCs;
         dir["skipPackage"] = diag.pkgSkip;
         dir["skipOther"] = diag.otherSkip;
         dir["packageSamples"] = diag.samplePkgRejects;
