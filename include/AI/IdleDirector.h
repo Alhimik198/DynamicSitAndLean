@@ -41,6 +41,11 @@ namespace DynamicSitAndLean
 
         [[nodiscard]] DiagCounters GetDiagSnapshot() const;
 
+        // Seats a named NPC on a named marker, skipping eligibility, the chance
+        // roll and the line-of-sight test. For the telemetry export: a test harness
+        // needs to say "this one, there", not "someone, somewhere".
+        bool ForceUseMarker(RE::FormID npcFormID, RE::FormID markerRefID, std::string& outMessage);
+
     private:
         struct NpcTrack
         {

@@ -543,6 +543,10 @@ namespace DynamicSitAndLean
         m.yaw = spot.yaw;
         m.surfaceHeight = spot.surfaceHeight;
         m.floorZ = spot.floorZ;
+        m.hitRefID = spot.hitRefID;
+        m.hitBaseID = spot.hitBaseID;
+        m.hitFormType = spot.hitFormType;
+        m.hitName = spot.hitName;
         m.createdMs = NowMs();
         m.lastUsedMs = m.createdMs;
         idToIndex_[m.refID] = markers_.size();

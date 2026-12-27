@@ -42,6 +42,14 @@ namespace DynamicSitAndLean
         RE::NiPoint3 normal{};
         float        surfaceHeight{ 0.0f };
         float        floorZ{ 0.0f };
+
+        // What the validating ray actually landed on. Carried through to the
+        // marker purely so telemetry can say which object a spot came from -
+        // it takes part in no placement decision.
+        RE::FormID   hitRefID{ 0 };
+        RE::FormID   hitBaseID{ 0 };
+        std::uint8_t hitFormType{ 0 };
+        std::string  hitName;
     };
 
     struct RejectedProbe
@@ -96,6 +104,14 @@ namespace DynamicSitAndLean
         // Read-only snapshots for Debug & Visualizer UI.
         std::vector<RejectedProbe> GetRejectedSnapshot() const;
         ScanStats                  GetStatsSnapshot() const;
+
+        // Last rejections, kept regardless of the debug-draw settings, for the
+        // telemetry export. GetRejectedSnapshot above stays tied to bDebugDraw
+        // because it feeds the in-world markers.
+        static constexpr std::size_t kRejectLogSize = 200;
+        std::vector<RejectedProbe> GetRejectLogSnapshot() const;
+        bool                       IsQueueBusy() const;
+        std::size_t                PendingProbeCount() const;
 
         // Shared raycast helper (also used by IdleDirector line-of-sight check).
         static bool IsLineClear(
@@ -266,6 +282,7 @@ namespace DynamicSitAndLean
         mutable std::mutex                                                 statsMutex_;
         std::atomic<bool>                                                  hasRejected_{ false };
         std::deque<RejectedProbe>                                          rejected_;
+        std::deque<RejectedProbe>                                          rejectLog_;
         double                                                             lastScanMs_{ 0.0 };
         std::size_t                                                        pendingProbes_{ 0 };
         std::size_t                                                        scannedTileCount_{ 0 };

@@ -11,6 +11,8 @@ set "BUILD_DIR=%SRC_DIR%\build"
 
 if not defined VCPKG_ROOT set "VCPKG_ROOT=D:\vcpkg"
 if not defined COMMONLIB_SSE_FOLDER set "COMMONLIB_SSE_FOLDER=%SRC_DIR%\..\donors\CommonLibSSE-NG-alandtse"
+rem Deploy targets are empty by default: the build only fills dist\SKSE\Plugins.
+rem Set DSL_DEPLOY_DIR_AE / DSL_DEPLOY_DIR_SE to a mod folder to copy the DLL there.
 if not defined DSL_DEPLOY_DIR_AE set "DSL_DEPLOY_DIR_AE="
 if not defined DSL_DEPLOY_DIR_SE set "DSL_DEPLOY_DIR_SE="
 if not defined MSVC_TOOLSET set "MSVC_TOOLSET=version=14.44"

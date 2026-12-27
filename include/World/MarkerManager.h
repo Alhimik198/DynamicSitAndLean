@@ -26,6 +26,10 @@ namespace DynamicSitAndLean
         float               yaw{ 0.0f };
         float               surfaceHeight{ 0.0f };
         float               floorZ{ 0.0f };
+        RE::FormID          hitRefID{ 0 };
+        RE::FormID          hitBaseID{ 0 };
+        std::uint8_t        hitFormType{ 0 };
+        std::string         hitName;
         std::uint64_t       createdMs{ 0 };
         std::uint64_t       lastUsedMs{ 0 };
         RE::ObjectRefHandle occupiedBy{};

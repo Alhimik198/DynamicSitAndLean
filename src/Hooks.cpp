@@ -8,6 +8,7 @@
 #include "UI/MenuAndDebugUI.h"
 #include "World/MarkerManager.h"
 #include "World/NavMeshValidator.h"
+#include "Telemetry.h"
 #include "World/PresetStore.h"
 
 namespace DynamicSitAndLean::Hooks
@@ -124,6 +125,7 @@ namespace DynamicSitAndLean::Hooks
                             NavMeshValidator::Get().TickPrewarm();
                             SurfaceScanner::Get().Update(dt, cfg);
                             PresetStore::Get().AutoSaveTick(dt);
+                            Telemetry::Get().Tick(dt, cfg);
                             MarkerManager::Get().Tick(dt, cfg);
                             IdleDirector::Get().Update(dt, cfg);
                         }

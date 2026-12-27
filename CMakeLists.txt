@@ -5,7 +5,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STR
 
 project(
     DynamicSitAndLean
-    VERSION 1.2.1
+    VERSION 1.3.0
     DESCRIPTION "Dynamic Sit & Lean - procedural invisible furniture markers for NPC sitting and wall/rail leaning"
     LANGUAGES CXX
 )
@@ -71,6 +71,7 @@ set(SOURCES
     src/main.cpp
     src/Core/Settings.cpp
     src/Physics/SurfaceScanner.cpp
+    src/Telemetry.cpp
     src/World/MarkerManager.cpp
     src/World/NavMeshValidator.cpp
     src/World/PresetData.cpp

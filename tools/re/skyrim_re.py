@@ -19,16 +19,25 @@ import struct
 import capstone
 import pefile
 
+# No built-in paths: point SKYRIM_EXE and SKYRIM_VERSIONLIB at your own install,
+# or pass --exe / --db.
 DEFAULT_EXE = ""
 DEFAULT_DB = ""
 
 
 def exe_path(override=None):
-    return override or os.environ.get("SKYRIM_EXE") or DEFAULT_EXE
+    p = override or os.environ.get("SKYRIM_EXE") or DEFAULT_EXE
+    if not p:
+        raise SystemExit("Set SKYRIM_EXE or pass --exe (path to SkyrimSE.exe)")
+    return p
 
 
 def db_path(override=None):
-    return override or os.environ.get("SKYRIM_VERSIONLIB") or DEFAULT_DB
+    p = override or os.environ.get("SKYRIM_VERSIONLIB") or DEFAULT_DB
+    if not p:
+        raise SystemExit(
+            "Set SKYRIM_VERSIONLIB or pass --db (path to versionlib-*.bin)")
+    return p
 
 
 class _Reader:

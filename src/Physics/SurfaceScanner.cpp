@@ -51,6 +51,28 @@ namespace DynamicSitAndLean
             }
         }
 
+        // Records which object a validated spot sits on. Telemetry only: nothing
+        // in the placement rules reads these fields.
+        void FillHitInfo(CandidateSpot& spot, RE::TESObjectREFR* ref) noexcept
+        {
+            if (!ref) {
+                return;
+            }
+            spot.hitRefID = ref->GetFormID();
+            if (auto* base = ref->GetBaseObject()) {
+                spot.hitBaseID = base->GetFormID();
+                spot.hitFormType = static_cast<std::uint8_t>(base->GetFormType());
+                const char* edid = base->GetFormEditorID();
+                if (edid && *edid) {
+                    spot.hitName = edid;
+                }
+            }
+            if (spot.hitName.empty()) {
+                const char* nm = ref->GetDisplayFullName();
+                spot.hitName = (nm && *nm) ? nm : "";
+            }
+        }
+
         const char* RejectReasonName(RejectReason r) noexcept
         {
             switch (r) {
@@ -535,6 +557,18 @@ namespace DynamicSitAndLean
         if (idx < rejectArray_.size()) {
             ++rejectArray_[idx];
         }
+        {
+            RejectedProbe logged{};
+            logged.kind = kind;
+            logged.pos = pos;
+            logged.normal = normal;
+            logged.reason = RejectReasonName(reason);
+            logged.timestampMs = NowMs();
+            rejectLog_.push_back(logged);
+            while (rejectLog_.size() > kRejectLogSize) {
+                rejectLog_.pop_front();
+            }
+        }
         if (!cfg.debugDraw || !cfg.debugShowRejected) {
             return;
         }
@@ -720,6 +754,7 @@ namespace DynamicSitAndLean
             return false;
         }
 
+        FillHitInfo(outSpot, topHit.ref);
         outSpot.kind = MarkerKind::kSit;
         outSpot.markerPos = markerPos;
         outSpot.yaw = Math::HeadingYawFromDir(outN.x, outN.y);
@@ -824,6 +859,7 @@ namespace DynamicSitAndLean
             return false;
         }
 
+        FillHitInfo(outSpot, wallHit.ref);
         outSpot.kind = MarkerKind::kWallLean;
         outSpot.markerPos = markerPos;
         outSpot.yaw = Math::HeadingYawFromDir(outN.x, outN.y);
@@ -936,6 +972,7 @@ namespace DynamicSitAndLean
             return false;
         }
 
+        FillHitInfo(outSpot, topHit.ref);
         outSpot.kind = MarkerKind::kRailLean;
         outSpot.markerPos = markerPos;
         outSpot.yaw = Math::HeadingYawFromDir(outN.x, outN.y);
@@ -1187,6 +1224,24 @@ namespace DynamicSitAndLean
         lastScanMs_ = ms;
         pendingProbes_ = probeQueue_.size();
         scannedTileCount_ = tileState_.size();
+    }
+
+    std::vector<RejectedProbe> SurfaceScanner::GetRejectLogSnapshot() const
+    {
+        std::scoped_lock lk(statsMutex_);
+        return { rejectLog_.begin(), rejectLog_.end() };
+    }
+
+    bool SurfaceScanner::IsQueueBusy() const
+    {
+        std::scoped_lock lk(statsMutex_);
+        return pendingProbes_ > 0;
+    }
+
+    std::size_t SurfaceScanner::PendingProbeCount() const
+    {
+        std::scoped_lock lk(statsMutex_);
+        return pendingProbes_;
     }
 
     std::vector<RejectedProbe> SurfaceScanner::GetRejectedSnapshot() const

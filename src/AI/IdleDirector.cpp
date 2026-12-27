@@ -400,6 +400,69 @@ namespace DynamicSitAndLean
         return true;
     }
 
+    bool IdleDirector::ForceUseMarker(RE::FormID npcFormID, RE::FormID markerRefID, std::string& outMessage)
+    {
+        auto* npc = RE::TESForm::LookupByID<RE::Actor>(npcFormID);
+        if (!npc) {
+            outMessage = std::format("no actor with FormID 0x{:08X}", npcFormID);
+            return false;
+        }
+        if (npc->IsDead() || npc->IsDisabled()) {
+            outMessage = std::format("actor 0x{:08X} is dead or disabled", npcFormID);
+            return false;
+        }
+        auto markerRef = MarkerManager::Get().ResolveMarkerRef(markerRefID);
+        if (!MarkerManager::IsMarkerRefReady(markerRef.get())) {
+            outMessage = std::format("marker 0x{:08X} is unknown or not loaded", markerRefID);
+            return false;
+        }
+        auto* cell = npc->GetParentCell();
+        if (!cell) {
+            outMessage = "actor has no parent cell";
+            return false;
+        }
+
+        const char* nm = npc->GetDisplayFullName();
+        const std::string npcName = (nm && *nm) ? nm : "NPC";
+        const auto npcPos = npc->GetPosition();
+        const auto markerPos = markerRef->GetPosition();
+        const float dist2D = Math::Dist2D(Math::ToVec3(npcPos), Math::ToVec3(markerPos));
+        const float dz = std::fabs(npcPos.z - markerPos.z);
+        const auto now = NowMs();
+
+        // Already there: activate the furniture directly. Otherwise reserve it and
+        // walk, the same two paths the director itself uses.
+        if (dist2D <= kDirectActivateDist && dz <= kMaxVerticalDiff) {
+            if (!markerRef->ActivateRef(npc, 0, nullptr, 0, false)) {
+                outMessage = "ActivateRef returned false";
+                return false;
+            }
+            MarkerManager::Get().MarkUsed(markerRefID);
+            activeDirected_.push_back(
+                { npc->GetHandle(), npcFormID, markerRefID, markerPos, markerPos.z, Phase::kSeated, now });
+            outMessage = std::format("seated '{}' on 0x{:08X}", npcName, markerRefID);
+        } else {
+            if (!MarkerManager::Get().ReserveMarker(
+                    markerRefID, npc->GetHandle(), npcFormID, npcName, kReserveDurationMs)) {
+                outMessage = std::format("marker 0x{:08X} is already taken", markerRefID);
+                return false;
+            }
+            if (!AssignWalkToMarkerPackage(npc, markerRef.get())) {
+                MarkerManager::Get().ReleaseReservation(markerRefID, npcFormID);
+                outMessage = "CreatePackage(kTravel) failed";
+                return false;
+            }
+            activeDirected_.push_back(
+                { npc->GetHandle(), npcFormID, markerRefID, markerPos, markerPos.z, Phase::kWalking, now });
+            outMessage = std::format("sent '{}' walking to 0x{:08X} ({:.0f}u)", npcName, markerRefID, dist2D);
+        }
+
+        auto& tr = tracks_[npcFormID];
+        tr.idleSec = 0.0f;
+        tr.cooldownUntilMs = now;
+        return true;
+    }
+
     bool IdleDirector::InviteNearestIdleNPC(std::string& outMessage)
     {
         auto* player = RE::PlayerCharacter::GetSingleton();
