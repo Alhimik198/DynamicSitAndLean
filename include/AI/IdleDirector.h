@@ -1,0 +1,87 @@
+#pragma once
+
+#include "Core/Settings.h"
+
+namespace DynamicSitAndLean
+{
+    class IdleDirector
+    {
+    public:
+        static IdleDirector& Get();
+
+        void Update(float dtSec, const SettingsData& cfg);
+        void Reset(bool releaseActors = false);
+
+        // Resolve the ActorTypeNPC keyword once on kDataLoaded, so the per-actor
+        // eligibility check compares pointers instead of keyword EditorID strings.
+        void ResolveForms();
+
+        // Triggered by the Debug UI button: bypasses idle delay & chance roll.
+        bool InviteNearestIdleNPC(std::string& outMessage);
+
+        std::size_t GetDirectedCount() const noexcept { return activeDirected_.size(); }
+
+        // Counters for the last completed diagnostic window, so the UI can show why
+        // idle NPCs were skipped without the user having to turn on bDebugLog and
+        // read the log. Counting itself is unconditional; only the sampled package
+        // names cost anything, and those stay behind bDebugLog.
+        struct DiagCounters
+        {
+            int                      highActors{ 0 };
+            int                      eligible{ 0 };
+            int                      pkgSkip{ 0 };
+            int                      noMarker{ 0 };
+            int                      noLos{ 0 };
+            int                      chanceSkip{ 0 };
+            int                      invited{ 0 };
+            int                      guided{ 0 };
+            std::vector<std::string> samplePkgRejects;
+            float                    elapsedSec{ 0.0f };
+        };
+
+        [[nodiscard]] DiagCounters GetDiagSnapshot() const;
+
+    private:
+        struct NpcTrack
+        {
+            RE::NiPoint3  lastPos{};
+            float         idleSec{ 0.0f };
+            std::uint64_t cooldownUntilMs{ 0 };
+            bool          initialized{ false };
+        };
+
+        enum class Phase : std::uint8_t
+        {
+            kWalking = 0,
+            kSeated = 1
+        };
+
+        struct ActiveDirected
+        {
+            RE::ObjectRefHandle npc{};
+            RE::FormID          npcFormID{ 0 };
+            RE::FormID          markerID{ 0 };
+            RE::NiPoint3        markerPos{};
+            float               floorZ{ 0.0f };
+            Phase               phase{ Phase::kWalking };
+            std::uint64_t       startedMs{ 0 };
+        };
+
+        IdleDirector() = default;
+
+        bool IsNpcEligible(RE::Actor* npc, const RE::NiPoint3& playerPos, bool playerMoving, const SettingsData& cfg, bool ignorePackage, std::string* outPkgReject = nullptr) const;
+        bool TryDirectNpc(RE::Actor* npc, const SettingsData& cfg, bool bypassChance, std::string* outDesc = nullptr);
+
+
+        std::unordered_map<RE::FormID, NpcTrack> tracks_;
+        std::vector<ActiveDirected>              activeDirected_;
+        float                                    tickTimer_{ 0.0f };
+        RE::NiPoint3                             lastPlayerPos_{};
+        bool                                     hasPlayerPos_{ false };
+        std::mt19937                             rng_{ std::random_device{}() };
+        RE::BGSKeyword*                          npcKeyword_{ nullptr };
+        DiagCounters                             diag_{};
+        DiagCounters                             lastDiag_{};
+        mutable std::mutex                       diagMutex_;
+    };
+}

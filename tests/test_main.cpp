@@ -1,0 +1,481 @@
+#include "Core/MathUtils.h"
+#include "Core/Settings.h"
+#include "World/NavMeshValidator.h"
+#include "World/PresetData.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool cond, const char* msg)
+    {
+        if (!cond) {
+            std::fprintf(stderr, "[FAIL] %s\n", msg);
+            ++g_failures;
+        }
+    }
+
+    bool Near(float a, float b, float eps = 1e-4f)
+    {
+        return std::fabs(a - b) <= eps;
+    }
+
+    void TestMathYawRoundTrip()
+    {
+        using namespace DynamicSitAndLean::Math;
+        const Vec3 dirs[] = {
+            {  0.0f,  1.0f, 0.0f },
+            {  1.0f,  0.0f, 0.0f },
+            {  0.0f, -1.0f, 0.0f },
+            { -1.0f,  0.0f, 0.0f },
+            {  0.70710678f,  0.70710678f, 0.0f },
+            { -0.70710678f,  0.70710678f, 0.0f },
+            {  0.70710678f, -0.70710678f, 0.0f },
+            { -0.70710678f, -0.70710678f, 0.0f },
+        };
+        for (const auto& d : dirs) {
+            const float yaw = HeadingYawFromDir(d.x, d.y);
+            const Vec3 fwd = ForwardFromYaw(yaw);
+            Check(Near(fwd.x, d.x, 1e-3f) && Near(fwd.y, d.y, 1e-3f), "Yaw/Forward round-trip mismatch");
+        }
+        Check(Near(SitMarkerZ(134.0f, 0.0f), 100.0f), "SitMarkerZ default offset must subtract 34");
+        Check(Near(SitMarkerZ(134.0f, 2.5f), 102.5f), "SitMarkerZ custom offset mismatch");
+        Check(Near(SitSeatZFromMarkerZ(SitMarkerZ(134.0f, 0.0f)), 134.0f), "SitSeatZFromMarkerZ round-trip");
+        Check(Near(SitSeatZFromMarkerZ(100.0f), 134.0f), "SitSeatZFromMarkerZ must add 34");
+        Check(Near(AngleDegBetween({ 0, 0, 1 }, { 1, 0, 0 }), 90.0f, 1e-3f), "AngleDegBetween orthogonal");
+        Check(Near(AngleDegBetween({ 0, 0, 1 }, { 0, 0, 1 }), 0.0f, 1e-3f), "AngleDegBetween parallel");
+    }
+
+    void TestBlacklist()
+    {
+        using DynamicSitAndLean::IsBlacklistedName;
+        // Must reject hazards, doors, and vanilla furniture
+        Check(IsBlacklistedName("ImpBrazier01"), "brazier should be blacklisted");
+        Check(IsBlacklistedName("Campfire01Burning"), "campfire should be blacklisted");
+        Check(IsBlacklistedName("BlacksmithForge01"), "forge should be blacklisted");
+        Check(IsBlacklistedName("WRDoor01"), "door should be blacklisted");
+        Check(IsBlacklistedName("CommonChair01"), "chair should be blacklisted");
+        Check(IsBlacklistedName("WoodBench02"), "bench should be blacklisted");
+        Check(IsBlacklistedName("FarmBed01"), "bed should be blacklisted");
+        Check(IsBlacklistedName("TrapSpikeFloor"), "trap/spike should be blacklisted");
+        Check(IsBlacklistedName("AlchemyWorkbench"), "workbench/alchemy should be blacklisted");
+
+        // Must allow crates, walls, rocks, barrels, pillars, ruins
+        Check(!IsBlacklistedName("CrateSmall01"), "crate should be allowed");
+        Check(!IsBlacklistedName("Barrel02"), "barrel should be allowed");
+        Check(!IsBlacklistedName("WRWallStone01"), "wall should be allowed");
+        Check(!IsBlacklistedName("RockCliff04"), "rock should be allowed");
+        Check(!IsBlacklistedName("NordicPillar01"), "pillar should be allowed");
+        Check(!IsBlacklistedName("FarmStoneLowWall"), "low stone wall should be allowed");
+    }
+
+    void TestScanParamsDiffer()
+    {
+        using namespace DynamicSitAndLean;
+        const SettingsData base{};
+
+        SettingsData same = base;
+        Check(!ScanParamsDiffer(base, same), "identical settings must not force a rescan");
+
+        // Cosmetic and behavioural knobs must not throw away scanned tiles.
+        SettingsData cosmetic = base;
+        cosmetic.debugDraw = !base.debugDraw;
+        cosmetic.debugShowLabels = !base.debugShowLabels;
+        cosmetic.language = Language::kEnglish;
+        cosmetic.maxActiveMarkers = base.maxActiveMarkers + 1;
+        cosmetic.rayBudgetPerFrame = base.rayBudgetPerFrame + 1;
+        cosmetic.directorChance = 0.1f;
+        cosmetic.editorGridStep = 32.0f;
+        Check(!ScanParamsDiffer(base, cosmetic),
+              "cosmetic/director/editor changes must not force a rescan");
+
+        // Anything that changes what a probe would accept must force one.
+        SettingsData geom = base;
+        geom.minSitHeight = base.minSitHeight + 1.0f;
+        Check(ScanParamsDiffer(base, geom), "sit height change must force a rescan");
+
+        SettingsData filt = base;
+        filt.requireNavMesh = !base.requireNavMesh;
+        Check(ScanParamsDiffer(base, filt), "navmesh requirement change must force a rescan");
+
+        SettingsData radius = base;
+        radius.scanRadius = base.scanRadius + 128.0f;
+        Check(ScanParamsDiffer(base, radius), "scan radius change must force a rescan");
+
+        SettingsData kinds = base;
+        kinds.enableRailLean = !base.enableRailLean;
+        Check(ScanParamsDiffer(base, kinds), "toggling a marker kind must force a rescan");
+
+        SettingsData place = base;
+        place.allowExteriors = !base.allowExteriors;
+        Check(ScanParamsDiffer(base, place), "exterior toggle must force a rescan");
+    }
+
+    // The marker spacing index only works if a grid query can never miss a marker
+    // that the old linear scan would have found. That reduces to one invariant:
+    // two points within `radius` of each other are at most GridRingFor cells apart
+    // on each axis. Checked here against the real clamp range of fMinMarkerSpacing.
+    void TestGridNeighbourhoodCoversRadius()
+    {
+        using namespace DynamicSitAndLean::Math;
+        constexpr float kCell = 320.0f;  // MarkerManager::kSpotGridSize
+
+        Check(GridIndex(0.0f, kCell) == 0, "origin is in cell 0");
+        Check(GridIndex(319.0f, kCell) == 0, "just below the cell size stays in cell 0");
+        Check(GridIndex(320.0f, kCell) == 1, "the cell size starts the next cell");
+        Check(GridIndex(-1.0f, kCell) == -1, "negative coordinates floor downwards");
+        Check(GridIndex(-320.0f, kCell) == -1, "negative boundary floors downwards");
+        Check(GridRingFor(0.0f, kCell) == 0, "a zero radius needs no neighbours");
+        Check(GridRingFor(320.0f, kCell) == 1, "exactly one cell of radius needs one ring");
+        Check(GridRingFor(321.0f, kCell) == 2, "just over one cell needs two rings");
+        Check(GridRingFor(100.0f, 0.0f) == 0, "a zero cell size must not divide by zero");
+
+        // Walk the clamp range of fMinMarkerSpacing over a deterministic spread of
+        // coordinates, including negatives and exact cell boundaries.
+        int checked = 0;
+        for (float radius = 40.0f; radius <= 300.0f; radius += 10.0f) {
+            const int ring = GridRingFor(radius, kCell);
+            Check(ring >= 1, "any in-range spacing needs at least one ring");
+            for (int step = -40; step <= 40; ++step) {
+                const float a = static_cast<float>(step) * 37.5f;
+                for (float delta : { -radius, -radius * 0.5f, -1.0f, 0.0f,
+                                     1.0f, radius * 0.5f, radius }) {
+                    const float b = a + delta;
+                    const int ia = GridIndex(a, kCell);
+                    const int ib = GridIndex(b, kCell);
+                    const int gap = (ia > ib) ? (ia - ib) : (ib - ia);
+                    Check(gap <= ring,
+                          "points within the radius must stay inside the visited rings");
+                    ++checked;
+                }
+            }
+        }
+        Check(checked > 5000, "the invariant sweep should cover a wide spread");
+    }
+
+    void TestSettingsRoundTripAndClamp()
+    {
+        using namespace DynamicSitAndLean;
+        SettingsData orig{};
+        orig.enabled = true;
+        orig.enableSit = true;
+        orig.enableWallLean = false;
+        orig.enableRailLean = true;
+        orig.allowTreeLean = false;
+        orig.language = Language::kEnglish;
+        orig.maxActiveMarkers = 96;
+        orig.maxMarkersPerCell = 48;
+        orig.scanRadius = 2100.0f;
+        orig.despawnRadius = 3500.0f;
+        orig.rayBudgetPerFrame = 32;
+        orig.scanCooldownSec = 0.50f;
+        orig.minSitHeight = 25.0f;
+        orig.maxSitHeight = 52.0f;
+        orig.seatZOffset = -1.5f;
+        orig.minMarkerSpacing = 120.0f;
+        orig.minDoorDist = 140.0f;
+        orig.requireNavMesh = false;
+        orig.maxNavMeshDist = 92.0f;
+        orig.directorMode = DirectorMode::kNativeSandboxOnly;
+        orig.directorChance = 0.42f;
+        orig.debugDraw = true;
+        orig.debugShowRejected = true;
+        orig.debugMaxDistance = 2400.0f;
+
+        const std::string ini = SerializeIniText(orig);
+        const SettingsData parsed = ParseIniText(ini);
+
+        Check(parsed.enableWallLean == false, "enableWallLean round-trip");
+        Check(parsed.allowTreeLean == false, "allowTreeLean round-trip");
+        Check(parsed.language == Language::kEnglish, "language round-trip");
+        Check(parsed.maxActiveMarkers == 96, "maxActiveMarkers round-trip");
+        Check(parsed.maxMarkersPerCell == 48, "maxMarkersPerCell round-trip");
+        Check(Near(parsed.scanRadius, 2100.0f, 0.2f), "scanRadius round-trip");
+        Check(Near(parsed.despawnRadius, 3500.0f, 0.2f), "despawnRadius round-trip");
+        Check(Near(parsed.seatZOffset, -1.5f, 0.05f), "seatZOffset round-trip");
+        Check(Near(parsed.minDoorDist, 140.0f, 0.2f), "minDoorDist round-trip");
+        Check(parsed.requireNavMesh == false, "requireNavMesh round-trip");
+        Check(Near(parsed.maxNavMeshDist, 92.0f, 0.2f), "maxNavMeshDist round-trip");
+        Check(parsed.directorMode == DirectorMode::kNativeSandboxOnly, "directorMode round-trip");
+        Check(Near(parsed.directorChance, 0.42f, 0.01f), "directorChance round-trip");
+        Check(parsed.debugDraw == true, "debugDraw round-trip");
+        Check(parsed.debugShowRejected == true, "debugShowRejected round-trip");
+
+        // Clamp bounds check + inline comment stripping + BOM tolerance
+        const char* dirtyIni =
+            "\xEF\xBB\xBF[General]\n"
+            "iMaxActiveMarkers = 9999 ; clamped\n"
+            "iMaxMarkersPerCell = 9999\n"
+            "fScanRadius = 50\n"
+            "fDespawnRadius = 10\n"
+            "[Geometry]\n"
+            "fMinSitHeight = 50\n"
+            "fMaxSitHeight = 20\n"
+            "[Director]\n"
+            "fDirectorChance = 5.0\n"
+            "[Filters]\n"
+            "fMaxNavMeshDist = 999\n";
+        const SettingsData clamped = ParseIniText(dirtyIni);
+        Check(clamped.maxActiveMarkers == 256, "maxActiveMarkers upper clamp");
+        Check(clamped.maxMarkersPerCell <= clamped.maxActiveMarkers, "maxMarkersPerCell <= maxActiveMarkers");
+        Check(clamped.scanRadius >= 300.0f, "scanRadius lower clamp");
+        Check(clamped.despawnRadius >= clamped.scanRadius + 200.0f, "despawnRadius > scanRadius");
+        Check(clamped.maxSitHeight >= clamped.minSitHeight + 4.0f, "maxSitHeight > minSitHeight");
+        Check(Near(clamped.maxNavMeshDist, 200.0f), "maxNavMeshDist upper clamp");
+        Check(Near(clamped.directorChance, 1.0f), "directorChance upper clamp");
+
+        const SettingsData lowNav = ParseIniText("[Filters]\nfMaxNavMeshDist = 2\n");
+        Check(Near(lowNav.maxNavMeshDist, 16.0f), "maxNavMeshDist lower clamp");
+    }
+
+    void TestNavMeshGeometryAndGrid()
+    {
+        using namespace DynamicSitAndLean;
+        using namespace DynamicSitAndLean::Math;
+
+        // Sloped triangle: z = 10 + 0.1 * x
+        const Vec3 a{ 0.0f, 0.0f, 10.0f };
+        const Vec3 b{ 100.0f, 0.0f, 20.0f };
+        const Vec3 c{ 0.0f, 100.0f, 10.0f };
+
+        // Strictly inside
+        const Vec3 inPt = ClosestPointOnTriangle2D(20.0f, 30.0f, a, b, c);
+        Check(Near(inPt.x, 20.0f) && Near(inPt.y, 30.0f) && Near(inPt.z, 12.0f, 1e-3f), "ClosestPoint interior sloped Z");
+
+        // Outside edge (a-b): orthogonal foot at (40, 0, 14)
+        const Vec3 edgePt = ClosestPointOnTriangle2D(40.0f, -25.0f, a, b, c);
+        Check(Near(edgePt.x, 40.0f) && Near(edgePt.y, 0.0f) && Near(edgePt.z, 14.0f, 1e-3f), "ClosestPoint edge foot");
+
+        // Outside vertex (b)
+        const Vec3 vertPt = ClosestPointOnTriangle2D(130.0f, -20.0f, a, b, c);
+        Check(Near(vertPt.x, 100.0f) && Near(vertPt.y, 0.0f) && Near(vertPt.z, 20.0f, 1e-3f), "ClosestPoint vertex clamp");
+
+        // Degenerate collinear triangle fallback
+        const Vec3 degPt = ClosestPointOnTriangle2D(50.0f, 10.0f, { 0, 0, 0 }, { 50, 0, 5 }, { 100, 0, 10 });
+        Check(Near(degPt.x, 50.0f) && Near(degPt.y, 0.0f) && Near(degPt.z, 5.0f, 1e-3f), "ClosestPoint degenerate fallback");
+
+        // Spatial grid queries including multi-story disambiguation
+        NavMeshSpatialGrid grid;
+        grid.AddTriangle({ 0, 0, 0 }, { 200, 0, 0 }, { 0, 200, 0 });
+        grid.AddTriangle({ 200, 0, 0 }, { 200, 200, 0 }, { 0, 200, 0 });
+        // Second floor directly above at z = 180
+        grid.AddTriangle({ 0, 0, 180 }, { 200, 0, 180 }, { 0, 200, 180 });
+        grid.AddTriangle({ 200, 0, 180 }, { 200, 200, 180 }, { 0, 200, 180 });
+
+        Vec3 hit{};
+        float dist = 0.0f;
+        Check(grid.QueryNearest({ 50, 50, 0 }, 0.0f, 64.0f, 42.0f, hit, dist) && Near(dist, 0.0f) && Near(hit.z, 0.0f),
+            "NavMesh grid direct ground-floor hit");
+        Check(grid.QueryNearest({ 50, 50, 180 }, 180.0f, 64.0f, 42.0f, hit, dist) && Near(dist, 0.0f) && Near(hit.z, 180.0f),
+            "NavMesh grid direct second-floor hit");
+        Check(grid.QueryNearest({ -30, 50, 0 }, 0.0f, 64.0f, 42.0f, hit, dist) && Near(dist, 30.0f, 1e-2f) && Near(hit.x, 0.0f),
+            "NavMesh grid edge hit within radius");
+        Check(!grid.QueryNearest({ -80, 50, 0 }, 0.0f, 64.0f, 42.0f, hit, dist),
+            "NavMesh grid horizontal miss");
+        Check(!grid.QueryNearest({ 50, 50, 90 }, 90.0f, 64.0f, 42.0f, hit, dist),
+            "NavMesh grid vertical Z gap miss");
+
+        // Exterior 4096-unit cell overlap checks
+        Check(DoesRangeOverlapExteriorCell(2000.0f, 2000.0f, 115.0f, 0, 0), "cell (0,0) interior");
+        Check(!DoesRangeOverlapExteriorCell(2000.0f, 2000.0f, 115.0f, 1, 0), "cell (1,0) far from interior");
+        Check(DoesRangeOverlapExteriorCell(4050.0f, 2000.0f, 115.0f, 0, 0), "border X overlaps (0,0)");
+        Check(DoesRangeOverlapExteriorCell(4050.0f, 2000.0f, 115.0f, 1, 0), "border X overlaps (1,0)");
+        Check(DoesRangeOverlapExteriorCell(4080.0f, 4080.0f, 115.0f, 0, 0) &&
+              DoesRangeOverlapExteriorCell(4080.0f, 4080.0f, 115.0f, 1, 0) &&
+              DoesRangeOverlapExteriorCell(4080.0f, 4080.0f, 115.0f, 0, 1) &&
+              DoesRangeOverlapExteriorCell(4080.0f, 4080.0f, 115.0f, 1, 1),
+              "corner overlaps all 4 cells");
+        Check(DoesRangeOverlapExteriorCell(50.0f, 50.0f, 115.0f, -1, -1), "negative cell (-1,-1) near origin");
+    }
+
+    void TestPackageTemplateClassifier()
+    {
+        using DynamicSitAndLean::ClassifyPackageTemplate;
+        using DynamicSitAndLean::PackageClass;
+
+        // Vanilla Skyrim.esm templates
+        Check(ClassifyPackageTemplate(0x0001C254, "Sandbox") == PackageClass::kSandbox, "vanilla Sandbox");
+        Check(ClassifyPackageTemplate(0x000604EE, "SandboxWorking") == PackageClass::kSandbox, "vanilla SandboxWorking");
+        Check(ClassifyPackageTemplate(0x00068B86, "SandboxMultiLocation") == PackageClass::kSandbox, "vanilla SandboxMultiLocation");
+        Check(ClassifyPackageTemplate(0x000654E2, "DoNothing") == PackageClass::kSandbox, "vanilla DoNothing");
+        Check(ClassifyPackageTemplate(0x000503D0, "HoldPosition") == PackageClass::kSandbox, "vanilla HoldPosition");
+
+        Check(ClassifyPackageTemplate(0x0001C9FF, "GuardPost") == PackageClass::kGuard, "vanilla GuardPost");
+        Check(ClassifyPackageTemplate(0x0001CA00, "GuardPatrol") == PackageClass::kGuard, "vanilla GuardPatrol");
+        Check(ClassifyPackageTemplate(0x0005FAD4, "SandboxAndGuard") == PackageClass::kGuard, "vanilla SandboxAndGuard");
+
+        Check(ClassifyPackageTemplate(0x00019B2C, "Follow") == PackageClass::kFollow, "vanilla Follow");
+        Check(ClassifyPackageTemplate(0x000750BE, "FollowPlayer") == PackageClass::kFollow, "vanilla FollowPlayer");
+        Check(ClassifyPackageTemplate(0x000D530D, "FollowerPackageTemplate") == PackageClass::kFollow, "vanilla FollowerPackageTemplate");
+
+        Check(ClassifyPackageTemplate(0x00016FAA, "Travel") == PackageClass::kUnsafe, "vanilla Travel unsafe");
+        Check(ClassifyPackageTemplate(0x00019717, "Sleep") == PackageClass::kUnsafe, "vanilla Sleep unsafe");
+        Check(ClassifyPackageTemplate(0x0003C1C4, "ForceGreet") == PackageClass::kUnsafe, "vanilla ForceGreet unsafe");
+        Check(ClassifyPackageTemplate(0x00017723, "Patrol") == PackageClass::kUnsafe, "vanilla Patrol unsafe");
+        Check(ClassifyPackageTemplate(0x00019714, "Eat") == PackageClass::kUnsafe, "vanilla Eat unsafe");
+
+        // Modded template EditorID fallbacks (AI Overhaul, follower frameworks, etc.)
+        Check(ClassifyPackageTemplate(0x07434564, "AIOWoodChoppingTemplate") == PackageClass::kUnsafe, "AIO woodchopping unsafe");
+        Check(ClassifyPackageTemplate(0x12000001, "CustomCitySandbox") == PackageClass::kSandbox, "modded sandbox");
+        Check(ClassifyPackageTemplate(0x12000002, "NFFFollowPlayer") == PackageClass::kFollow, "modded follow");
+        Check(ClassifyPackageTemplate(0x12000003, "ModGuardPost") == PackageClass::kGuard, "modded guard");
+        Check(ClassifyPackageTemplate(0x12000004, "QuestForceGreetSandbox") == PackageClass::kUnsafe, "unsafe token beats sandbox");
+        Check(ClassifyPackageTemplate(0x12000005, "") == PackageClass::kUnsafe, "empty modded template unsafe");
+    }
+
+    void TestEditorSettingsAndHotkeys()
+    {
+        using namespace DynamicSitAndLean;
+        Check(ResolveEditorHotkeyCode("F8") == 0x42, "F8 DIK code");
+        Check(ResolveEditorHotkeyCode("f2") == 0x3C, "f2 case-insensitive DIK code");
+        Check(ResolveEditorHotkeyCode("0xD2") == 0xD2, "hex Insert DIK code");
+        Check(ResolveEditorHotkeyCode("invalid_key") == 0x42, "invalid key falls back to F8");
+        Check(FormatDirectInputKeyCode(0x42) == "F8", "format F8");
+
+        SettingsData s{};
+        s.placementMode = PlacementMode::kManualOnly;
+        s.editorHotkey = "F7";
+        s.editorFreeLook = false;
+        s.editorReach = 1800.0f;
+        s.editorAutoAlign = false;
+        s.editorSnap = true;
+        s.editorGridStep = 32.0f;
+        s.editorRotStepDeg = 45.0f;
+        const SettingsData parsed = ParseIniText(SerializeIniText(s));
+        Check(parsed.placementMode == PlacementMode::kManualOnly, "placementMode round-trip");
+        Check(parsed.editorHotkey == "F7", "editorHotkey round-trip");
+        Check(!parsed.editorFreeLook, "editorFreeLook round-trip");
+        Check(Near(parsed.editorReach, 1800.0f, 0.2f), "editorReach round-trip");
+        Check(!parsed.editorAutoAlign, "editorAutoAlign round-trip");
+        Check(parsed.editorSnap, "editorSnap round-trip");
+        Check(Near(parsed.editorGridStep, 32.0f, 0.2f), "editorGridStep round-trip");
+        Check(Near(parsed.editorRotStepDeg, 45.0f, 0.2f), "editorRotStepDeg round-trip");
+
+        const SettingsData clamped = ParseIniText(
+            "[Editor]\niPlacementMode = 99\nsEditorHotkey = badkey\nfEditorReach = 50\nfEditorGridStep = 500\nfEditorRotStepDeg = 0\n");
+        Check(clamped.placementMode == PlacementMode::kHybrid, "placementMode invalid clamp");
+        Check(clamped.editorHotkey == "F8", "editorHotkey invalid fallback");
+        Check(Near(clamped.editorReach, 200.0f), "editorReach lower clamp");
+        Check(Near(clamped.editorGridStep, 128.0f), "editorGridStep upper clamp");
+        Check(Near(clamped.editorRotStepDeg, 1.0f), "editorRotStepDeg lower clamp");
+    }
+
+    void TestPresetDataJsonRoundTrip()
+    {
+        using namespace DynamicSitAndLean;
+        const auto split = SplitFormSpec("0x01605E~Skyrim.esm");
+        Check(split.has_value() && split->first == 0x01605E && split->second == "Skyrim.esm", "SplitFormSpec interior");
+        Check(!SplitFormSpec("bad-spec").has_value(), "SplitFormSpec rejects invalid");
+        Check(SanitizePresetFileStem("The Bannered Mare!") == "The_Bannered_Mare", "SanitizePresetFileStem");
+
+        std::vector<PresetEntry> entries;
+        PresetEntry a{};
+        a.id = "m1_001";
+        a.kind = MarkerKind::kSit;
+        a.cellSpec = "0x01605E~Skyrim.esm";
+        a.posX = -120.5f;
+        a.posY = 240.25f;
+        a.posZ = 34.0f;
+        a.yawDeg = 90.0f;
+        a.floorZ = 68.0f;
+        a.locationName = "The Bannered Mare";
+        entries.push_back(a);
+
+        PresetEntry b{};
+        b.id = "m1_002";
+        b.kind = MarkerKind::kRailLean;
+        b.worldSpec = "0x00003C~Skyrim.esm";
+        b.cellX = 5;
+        b.cellY = -10;
+        b.posX = 21000.0f;
+        b.posY = -40000.0f;
+        b.posZ = -3400.0f;
+        b.yawDeg = 270.0f;
+        b.floorZ = -3400.0f;
+        b.label = "Bridge Rail";
+        b.adopted = true;  // pinned from a single auto marker
+        entries.push_back(b);
+
+        const std::string json = SerializePresetFileJson("The Bannered Mare", entries);
+        std::vector<PresetEntry> parsed;
+        std::string err;
+        Check(ParsePresetFileJson(json, "bannered_mare", parsed, &err), "ParsePresetFileJson ok");
+        Check(parsed.size() == 2, "ParsePresetFileJson count == 2");
+        if (parsed.size() == 2) {
+            Check(parsed[0].IsInterior() && parsed[0].SamePose(a) && parsed[0].sourceFile == "bannered_mare", "Preset interior round-trip");
+            Check(!parsed[1].IsInterior() && parsed[1].SamePose(b) && parsed[1].LocationKey() == "0x00003C~Skyrim.esm@5,-10", "Preset exterior round-trip");
+        }
+        if (parsed.size() == 2) {
+            // The adopted flag decides whether a cell keeps auto-scanning, so it has to
+            // survive a save/load cycle; a default-false read would silently turn a
+            // pinned marker into a hand-authored layout and stop the cell scanning.
+            Check(!parsed[0].adopted, "authored entry stays authored across a round-trip");
+            Check(parsed[1].adopted, "adopted entry stays adopted across a round-trip");
+        }
+        std::vector<PresetEntry> legacy;
+        Check(ParsePresetFileJson(
+                  R"({"markers":[{"id":"m1","kind":"sit","cell":"0x01605E~Skyrim.esm",)"
+                  R"("pos":[1.0,2.0,3.0],"yawDeg":0.0,"floorZ":3.0}]})",
+                  "legacy", legacy, &err),
+              "preset file without the adopted key still parses");
+        Check(legacy.size() == 1 && !legacy[0].adopted,
+              "a preset written before the flag existed counts as hand-authored");
+
+        Check(!ParsePresetFileJson("{bad json", "x", parsed, &err), "ParsePresetFileJson rejects malformed JSON");
+    }
+
+    void TestSettingsVersionAndScanDirty()
+    {
+        using namespace DynamicSitAndLean;
+        SettingsData def{};
+        Check(Near(def.directorReach, 400.0f), "default directorReach should be 400.0");
+
+        auto& settings = Settings::Get();
+        settings.Apply(def);
+        (void)settings.ConsumeScanDirty();
+
+        const std::uint64_t v0 = settings.GetVersion();
+        SettingsData cosmetic = def;
+        cosmetic.debugDraw = !def.debugDraw;
+        settings.Apply(cosmetic);
+        Check(settings.GetVersion() == v0 + 1, "Settings::Apply must increment version on cosmetic change");
+        Check(!settings.ConsumeScanDirty(), "cosmetic change must not set scanDirty");
+
+        const std::uint64_t v1 = settings.GetVersion();
+        SettingsData geom = cosmetic;
+        geom.minMarkerSpacing = def.minMarkerSpacing + 10.0f;
+        settings.Apply(geom);
+        Check(settings.GetVersion() == v1 + 1, "Settings::Apply must increment version on scan change");
+        Check(settings.ConsumeScanDirty(), "scan-affecting change must set scanDirty");
+        Check(!settings.ConsumeScanDirty(), "ConsumeScanDirty must clear flag after read");
+
+        // Restore defaults for cleanliness
+        settings.Apply(def);
+        (void)settings.ConsumeScanDirty();
+    }
+}
+
+int main()
+{
+    TestMathYawRoundTrip();
+    TestBlacklist();
+    TestSettingsRoundTripAndClamp();
+    TestScanParamsDiffer();
+    TestGridNeighbourhoodCoversRadius();
+    TestNavMeshGeometryAndGrid();
+    TestPackageTemplateClassifier();
+    TestEditorSettingsAndHotkeys();
+    TestPresetDataJsonRoundTrip();
+    TestSettingsVersionAndScanDirty();
+    if (g_failures > 0) {
+        std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
+        return 1;
+    }
+    std::printf("DynamicSitAndLeanTests PASSED\n");
+    return 0;
+}
