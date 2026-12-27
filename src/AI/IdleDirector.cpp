@@ -46,17 +46,7 @@ namespace DynamicSitAndLean
                 return false;
             }
 
-            const auto pt = pkg->packData.packType.get();
-            if (pt == RE::PACKAGE_TYPE::kPackage) {
-                const auto* custom = pkg->data ? skyrim_cast<const RE::TESCustomPackageData*>(pkg->data) : nullptr;
-                const auto* tpl = custom ? custom->templateParent : nullptr;
-                if (!tpl) {
-                    return false;
-                }
-                const char* edid = tpl->GetFormEditorID();
-                const auto cls = ClassifyPackageTemplate(
-                    tpl->GetFormID(),
-                    edid ? std::string_view(edid) : std::string_view{});
+            const auto applyClass = [&](PackageClass cls) {
                 switch (cls) {
                 case PackageClass::kSandbox:
                     return true;
@@ -67,6 +57,29 @@ namespace DynamicSitAndLean
                 default:
                     return false;
                 }
+            };
+
+            const auto pt = pkg->packData.packType.get();
+            if (pt == RE::PACKAGE_TYPE::kPackage) {
+                const auto* custom = pkg->data ? skyrim_cast<const RE::TESCustomPackageData*>(pkg->data) : nullptr;
+                if (const auto* tpl = custom ? custom->templateParent : nullptr) {
+                    const char* edid = tpl->GetFormEditorID();
+                    return applyClass(ClassifyPackageTemplate(
+                        tpl->GetFormID(),
+                        edid ? std::string_view(edid) : std::string_view{}));
+                }
+                // No template parent. This used to mean "deny", which is why the
+                // director skipped nearly every actor in a modded game. What the
+                // actor is doing is still knowable from the procedure type.
+                const auto proc = static_cast<std::int32_t>(pkg->procedureType.get());
+                const auto byProc = ClassifyPackageProcedure(proc);
+                if (byProc != PackageClass::kUnsafe) {
+                    return applyClass(byProc);
+                }
+                // Unknown procedure and no template: allow only when the package
+                // belongs to no quest. A questless package is the NPC's own
+                // routine, and interrupting it breaks nothing scripted.
+                return proc < 0 && pkg->ownerQuest == nullptr;
             }
 
             switch (pt) {
@@ -252,19 +265,23 @@ namespace DynamicSitAndLean
             RE::TESPackage* pkg = proc ? proc->GetRunningPackage() : nullptr;
             if (!IsSafePackage(pkg, isFollower, playerMoving, cfg)) {
                 if (outPkgReject && pkg) {
-                    const auto pt = pkg->packData.packType.get();
-                    if (pt == RE::PACKAGE_TYPE::kPackage) {
-                        const auto* custom = pkg->data ? skyrim_cast<const RE::TESCustomPackageData*>(pkg->data) : nullptr;
-                        const auto* tpl = custom ? custom->templateParent : nullptr;
-                        if (tpl) {
-                            const char* edid = tpl->GetFormEditorID();
-                            *outPkgReject = std::format("0x{:08X}({})", tpl->GetFormID(), (edid && *edid) ? edid : "?");
-                        } else {
-                            *outPkgReject = std::format("pkg=0x{:08X}(no-tpl)", pkg->GetFormID());
-                        }
-                    } else {
-                        *outPkgReject = std::format("pt={}", static_cast<int>(pt));
-                    }
+                    // Everything needed to identify the package that blocked this
+                    // actor: its own form, its name, both type fields and whether a
+                    // quest owns it. "pkg=0x... (no-tpl)" alone said too little.
+                    const auto* custom = pkg->data ? skyrim_cast<const RE::TESCustomPackageData*>(pkg->data) : nullptr;
+                    const auto* tpl = custom ? custom->templateParent : nullptr;
+                    const char* pkgName = pkg->GetFormEditorID();
+                    const char* tplName = tpl ? tpl->GetFormEditorID() : nullptr;
+                    *outPkgReject = std::format(
+                        "0x{:08X}({}) pt={} proc={} tpl={} quest={}",
+                        pkg->GetFormID(),
+                        (pkgName && *pkgName) ? pkgName : "?",
+                        static_cast<int>(pkg->packData.packType.get()),
+                        static_cast<std::int32_t>(pkg->procedureType.get()),
+                        tpl ? std::format("0x{:08X}({})", tpl->GetFormID(), (tplName && *tplName) ? tplName : "?")
+                            : std::string{ "none" },
+                        pkg->ownerQuest ? std::format("0x{:08X}", pkg->ownerQuest->GetFormID())
+                                        : std::string{ "none" });
                 }
                 return false;
             }
@@ -648,11 +665,16 @@ namespace DynamicSitAndLean
                 continue;
             }
             ++diag_.highActors;
+            // The samples are requested unconditionally now: they are at most six
+            // distinct strings per window, and they are the only way to see which
+            // package is blocking the actors without turning on bDebugLog.
             std::string pkgReject;
-            if (!IsNpcEligible(npc, pPos, playerMoving, cfg, false, cfg.debugLog ? &pkgReject : nullptr)) {
-                ++diag_.pkgSkip;
-                if (cfg.debugLog && !pkgReject.empty()) {
-                    if (diag_.samplePkgRejects.size() < 3 &&
+            if (!IsNpcEligible(npc, pPos, playerMoving, cfg, false, &pkgReject)) {
+                if (pkgReject.empty()) {
+                    ++diag_.otherSkip;
+                } else {
+                    ++diag_.pkgSkip;
+                    if (diag_.samplePkgRejects.size() < 6 &&
                         std::ranges::find(diag_.samplePkgRejects, pkgReject) == diag_.samplePkgRejects.end()) {
                         diag_.samplePkgRejects.push_back(std::move(pkgReject));
                     }
@@ -710,8 +732,8 @@ namespace DynamicSitAndLean
                     pkgList += diag_.samplePkgRejects[i];
                 }
                 logger::info(
-                    "[Director] Summary: high={} eligible={} pkgSkip={} noMarker={} noLos={} chanceSkip={} invited={} guided={} active={} pkgSamples=[{}]",
-                    diag_.highActors, diag_.eligible, diag_.pkgSkip, diag_.noMarker,
+                    "[Director] Summary: high={} eligible={} pkgSkip={} otherSkip={} noMarker={} noLos={} chanceSkip={} invited={} guided={} active={} pkgSamples=[{}]",
+                    diag_.highActors, diag_.eligible, diag_.pkgSkip, diag_.otherSkip, diag_.noMarker,
                     diag_.noLos, diag_.chanceSkip, diag_.invited, diag_.guided,
                     activeDirected_.size(), pkgList);
             }

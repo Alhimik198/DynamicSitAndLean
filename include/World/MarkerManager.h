@@ -176,6 +176,18 @@ namespace DynamicSitAndLean
             std::vector<RE::NiPoint3> vanillaMarkers;
             std::vector<RE::NiPoint3> doors;
             std::vector<RE::NiPoint3> fires;
+
+            // A stream or pond placed as objects rather than as the cell's water
+            // height: cell->GetWaterHeight() knows nothing about those, which is
+            // how markers ended up standing in the Whiterun brook.
+            struct WaterVolume
+            {
+                RE::NiPoint3 centre{};
+                float        halfX{ 64.0f };
+                float        halfY{ 64.0f };
+                float        topZ{ 0.0f };
+            };
+            std::vector<WaterVolume>  waters;
             bool                      refsScanned{ false };
             bool                      anchorsQueued{ false };
         };

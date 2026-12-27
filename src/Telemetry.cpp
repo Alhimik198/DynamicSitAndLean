@@ -343,6 +343,9 @@ namespace DynamicSitAndLean
         dir["eligible"] = diag.eligible;
         dir["invited"] = diag.invited;
         dir["guided"] = diag.guided;
+        dir["skipPackage"] = diag.pkgSkip;
+        dir["skipOther"] = diag.otherSkip;
+        dir["packageSamples"] = diag.samplePkgRejects;
         dir["skipNoMarker"] = diag.noMarker;
         dir["skipNoLos"] = diag.noLos;
         dir["skipChance"] = diag.chanceSkip;

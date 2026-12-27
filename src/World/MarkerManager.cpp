@@ -41,6 +41,31 @@ namespace DynamicSitAndLean
             return false;
         }
 
+        bool IsWaterRef(RE::TESBoundObject* base, RE::FormType ft) noexcept
+        {
+            if (!base) {
+                return false;
+            }
+            if (ft == RE::FormType::Water) {
+                return true;
+            }
+            if (ft != RE::FormType::Activator && ft != RE::FormType::Static &&
+                ft != RE::FormType::MovableStatic) {
+                return false;
+            }
+            // Water planes are recognised by their model, not their name: the
+            // stream pieces in a city are unnamed statics.
+            if (const auto* model = skyrim_cast<RE::TESModel*>(base)) {
+                if (const char* path = model->GetModel(); path && *path && IsWaterName(path)) {
+                    return true;
+                }
+            }
+            if (const char* edid = base->GetFormEditorID(); edid && *edid) {
+                return IsWaterName(edid);
+            }
+            return false;
+        }
+
         bool IsMarkerBusy(const ActiveMarker& m, std::uint64_t nowMs) noexcept
         {
             return static_cast<bool>(m.occupiedBy) ||
@@ -193,7 +218,21 @@ namespace DynamicSitAndLean
             const auto ft = base->GetFormType();
             const RE::NiPoint3 pos = ref->GetPosition();
 
-            if (needRefs && IsFireRef(base, ft)) {
+            if (needRefs && IsWaterRef(base, ft)) {
+                CellCache::WaterVolume wv{};
+                wv.centre = pos;
+                const auto& bd = base->boundData;
+                const float scale = std::clamp(ref->GetScale(), 0.1f, 10.0f);
+                const float ex = static_cast<float>(bd.boundMax.x - bd.boundMin.x) * 0.5f * scale;
+                const float ey = static_cast<float>(bd.boundMax.y - bd.boundMin.y) * 0.5f * scale;
+                // Bounds ignore the reference's rotation, so take the larger of the
+                // two extents for both axes: over-covering water is the safe error.
+                const float ext = std::max({ ex, ey, 64.0f });
+                wv.halfX = ext;
+                wv.halfY = ext;
+                wv.topZ = pos.z;
+                cache.waters.push_back(wv);
+            } else if (needRefs && IsFireRef(base, ft)) {
                 // Checked before the furniture branch: a brazier is an Activator
                 // or Static, so it would otherwise fall through to the anchor
                 // branch and never be recorded as something to stay away from.
@@ -481,7 +520,10 @@ namespace DynamicSitAndLean
             }
         }
 
-        const float queryRadius = std::max({ cfg.minVanillaMarkerDist, cfg.minDoorDist, cfg.minFireDist });
+        // 320 is a floor, not a filter radius: water volumes are rectangles tested
+        // separately, and a stream piece in a neighbouring cell still has to be in
+        // the gathered set for that test to see it.
+        const float queryRadius = std::max({ cfg.minVanillaMarkerDist, cfg.minDoorDist, cfg.minFireDist, 320.0f });
         if (queryRadius > 0.0f) {
             const float vanSq = cfg.minVanillaMarkerDist * cfg.minVanillaMarkerDist;
             const float doorSq = cfg.minDoorDist * cfg.minDoorDist;
@@ -499,6 +541,19 @@ namespace DynamicSitAndLean
                             outReason = "vanilla";
                             return false;
                         }
+                    }
+                }
+                // Water first: standing in a stream is worse than standing near a
+                // door, and the check is a rectangle test, not a radius.
+                for (const auto& wv : cit->second.waters) {
+                    if (markerPos.z >= wv.topZ + 8.0f) {
+                        continue;  // the spot is above the water surface
+                    }
+                    if (std::fabs(markerPos.x - wv.centre.x) <= wv.halfX &&
+                        std::fabs(markerPos.y - wv.centre.y) <= wv.halfY &&
+                        markerPos.z > wv.topZ - 400.0f) {
+                        outReason = "water";
+                        return false;
                     }
                 }
                 if (cfg.minFireDist > 0.0f) {

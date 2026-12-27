@@ -511,6 +511,52 @@ namespace
         Check(Near(back.minFireDist, 175.0f), "fMinFireDist round-trip");
     }
 
+    // Live session: markers standing in the Whiterun brook, which is built from
+    // water statics the cell's own water height knows nothing about.
+    void TestWaterNames()
+    {
+        using DynamicSitAndLean::IsWaterName;
+
+        Check(IsWaterName("Meshes\\Water\\WaterPlane01.nif"), "water model path counts");
+        Check(IsWaterName("WRStreamSegment01"), "stream counts");
+        Check(IsWaterName("RiverShallow02"), "river counts");
+        Check(IsWaterName("WaterfallTall"), "waterfall counts");
+        Check(!IsWaterName("WRBench01"), "a bench is not water");
+        Check(!IsWaterName(""), "empty name is not water");
+    }
+
+    // Live session: "high=796 eligible=22 pkgSkip=774 invited=0". Packages with no
+    // template parent were denied outright, which is most packages in a modded
+    // load order, so the director never invited anyone.
+    void TestPackageProcedureClassifier()
+    {
+        using DynamicSitAndLean::ClassifyPackageProcedure;
+        using DynamicSitAndLean::ClassifyPackageTemplate;
+        using DynamicSitAndLean::PackageClass;
+
+        // Values are PACKAGE_PROCEDURE_TYPE.
+        Check(ClassifyPackageProcedure(35) == PackageClass::kSandbox, "kSandbox is interruptible");
+        Check(ClassifyPackageProcedure(1) == PackageClass::kSandbox, "kExploreWander is interruptible");
+        Check(ClassifyPackageProcedure(0) == PackageClass::kSandbox, "kExploreTravel is interruptible");
+        Check(ClassifyPackageProcedure(23) == PackageClass::kSandbox, "kDoNothing is interruptible");
+        Check(ClassifyPackageProcedure(5) == PackageClass::kSandbox, "kEat is interruptible");
+
+        Check(ClassifyPackageProcedure(36) == PackageClass::kGuard, "kPatrol is a guard duty");
+        Check(ClassifyPackageProcedure(6) == PackageClass::kFollow, "kFollowWithEscort is following");
+        Check(ClassifyPackageProcedure(25) == PackageClass::kFollow, "kAccompany is following");
+
+        // Busy: must stay denied.
+        Check(ClassifyPackageProcedure(10) == PackageClass::kUnsafe, "kDialogue must stay denied");
+        Check(ClassifyPackageProcedure(26) == PackageClass::kUnsafe, "kUseItemAt (crafting) must stay denied");
+        Check(ClassifyPackageProcedure(4) == PackageClass::kUnsafe, "kSleep must stay denied");
+        Check(ClassifyPackageProcedure(17) == PackageClass::kUnsafe, "kFlee must stay denied");
+        Check(ClassifyPackageProcedure(-1) == PackageClass::kUnsafe, "kNone is not classifiable by procedure");
+
+        // The template classifier is untouched by this change.
+        Check(ClassifyPackageTemplate(0x0001C254, "Sandbox") == PackageClass::kSandbox,
+              "template classifier still recognises Sandbox");
+    }
+
     void TestSettingsVersionAndScanDirty()
     {
         using namespace DynamicSitAndLean;
@@ -557,6 +603,8 @@ int main()
     TestFireHazardNames();
     TestRailSurfaceExclusions();
     TestFireDistanceSetting();
+    TestWaterNames();
+    TestPackageProcedureClassifier();
     if (g_failures > 0) {
         std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
         return 1;

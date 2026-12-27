@@ -548,6 +548,7 @@ namespace DynamicSitAndLean::UI
                             Tr(d, "sent walking", "отправлено пешком"), dg.guided);
                         ImGui::TextDisabled("%s", Tr(d, "Skipped because:", "Пропущены из-за:"));
                         ImGui::BulletText("%s: %d", Tr(d, "busy with another package", "заняты другим пакетом ИИ"), dg.pkgSkip);
+                        ImGui::BulletText("%s: %d", Tr(d, "not idle for other reasons", "не свободны по другим причинам"), dg.otherSkip);
                         ImGui::BulletText("%s: %d", Tr(d, "no free marker within reach", "нет свободного маркера в радиусе"), dg.noMarker);
                         ImGui::BulletText("%s: %d", Tr(d, "marker not in line of sight", "маркер не в прямой видимости"), dg.noLos);
                         ImGui::BulletText("%s: %d", Tr(d, "lost the invite chance roll", "не выпал шанс приглашения"), dg.chanceSkip);

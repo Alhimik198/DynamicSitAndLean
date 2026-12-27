@@ -152,6 +152,7 @@ namespace DynamicSitAndLean
             if (sv == "vanilla") return RejectReason::kVanilla;
             if (sv == "door") return RejectReason::kDoor;
             if (sv == "fire") return RejectReason::kFire;
+            if (sv == "water") return RejectReason::kWater;
             return RejectReason::kFiltered;
         }
 

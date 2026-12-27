@@ -30,6 +30,11 @@ namespace DynamicSitAndLean
             int                      highActors{ 0 };
             int                      eligible{ 0 };
             int                      pkgSkip{ 0 };
+            // Skipped for a reason other than the running package: dead, child,
+            // sneaking, in dialogue, already seated. pkgSkip used to count these
+            // too, which made "pkgSkip=768" read as a package problem even when
+            // it was not one.
+            int                      otherSkip{ 0 };
             int                      noMarker{ 0 };
             int                      noLos{ 0 };
             int                      chanceSkip{ 0 };

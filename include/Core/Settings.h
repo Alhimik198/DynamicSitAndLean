@@ -135,10 +135,21 @@ namespace DynamicSitAndLean
     // hits their side and finds empty space behind them.
     bool         IsBulkyObjectName(std::string_view text) noexcept;
 
+    // A water surface placed as an object. cell->GetWaterHeight() only knows the
+    // cell's own water level, so a stream built from statics is invisible to it.
+    bool         IsWaterName(std::string_view text) noexcept;
+
     // Form types that must never become a RAIL lean surface. Takes the raw
     // RE::FormType value so it stays unit-testable without Skyrim headers.
     bool         IsRailUnsuitableFormType(std::uint8_t formType) noexcept;
     PackageClass ClassifyPackageTemplate(std::uint32_t templateFormID, std::string_view templateEditorID) noexcept;
+
+    // What an actor is actually doing, read from PACKAGE_PROCEDURE_TYPE. Needed
+    // because a package with no template parent used to be denied outright, and
+    // that is most packages in a modded load order: in a live test 774 of 796
+    // actors were skipped for exactly that reason and nobody ever sat down.
+    // Takes the raw enum value so it stays testable without Skyrim headers.
+    PackageClass ClassifyPackageProcedure(std::int32_t procedureType) noexcept;
     std::optional<std::uint32_t> ParseDirectInputKeySpec(std::string_view spec) noexcept;
     std::string                  FormatDirectInputKeyCode(std::uint32_t code);
     std::uint32_t                ResolveEditorHotkeyCode(std::string_view spec) noexcept;

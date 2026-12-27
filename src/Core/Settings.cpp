@@ -490,6 +490,22 @@ namespace DynamicSitAndLean
         return false;
     }
 
+    bool IsWaterName(std::string_view text) noexcept
+    {
+        if (text.empty()) {
+            return false;
+        }
+        static constexpr std::array<std::string_view, 6> kWater{
+            "water", "stream", "river", "waterfall", "marsh", "pond"
+        };
+        for (const auto token : kWater) {
+            if (ContainsAsciiCI(text, token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool IsRailUnsuitableFormType(std::uint8_t formType) noexcept
     {
         // 28 = Container. A chest of drawers has a flat top at rail height and
@@ -497,6 +513,31 @@ namespace DynamicSitAndLean
         // so it has to be excluded by what it is rather than by its shape.
         constexpr std::uint8_t kContainer = 28;
         return formType == kContainer;
+    }
+
+    PackageClass ClassifyPackageProcedure(std::int32_t procedureType) noexcept
+    {
+        switch (procedureType) {
+        case 0:   // kExploreTravel - walking somewhere of their own accord
+        case 1:   // kExploreWander
+        case 5:   // kEat
+        case 20:  // kExploreNPC
+        case 23:  // kDoNothing
+        case 24:  // kExploreAcquireGeneric
+        case 35:  // kSandbox
+            return PackageClass::kSandbox;
+        case 11:  // kAlarm
+        case 36:  // kPatrol
+            return PackageClass::kGuard;
+        case 6:   // kFollowWithEscort
+        case 8:   // kEscortActor
+        case 25:  // kAccompany
+            return PackageClass::kFollow;
+        default:
+            // Everything else is someone busy: dialogue, combat reactions,
+            // crafting (kUseItemAt), sleeping, fleeing, mounting.
+            return PackageClass::kUnsafe;
+        }
     }
 
     PackageClass ClassifyPackageTemplate(std::uint32_t templateFormID, std::string_view templateEditorID) noexcept

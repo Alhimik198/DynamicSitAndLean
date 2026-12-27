@@ -5,7 +5,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STR
 
 project(
     DynamicSitAndLean
-    VERSION 1.3.1
+    VERSION 1.3.2
     DESCRIPTION "Dynamic Sit & Lean - procedural invisible furniture markers for NPC sitting and wall/rail leaning"
     LANGUAGES CXX
 )
