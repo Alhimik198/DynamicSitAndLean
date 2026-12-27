@@ -29,6 +29,7 @@ namespace DynamicSitAndLean
         kDoor,
         kFire,
         kBulky,
+        kCluttered,
         kNoNavMesh,
         kNavMeshBlocked,
         kFiltered,
@@ -53,6 +54,7 @@ namespace DynamicSitAndLean
         std::uint8_t hitFormType{ 0 };
         std::string  hitName;
         std::string  hitModel;
+        std::uint16_t navFlags{ 0 };
     };
 
     struct RejectedProbe
@@ -61,6 +63,10 @@ namespace DynamicSitAndLean
         RE::NiPoint3  pos{};
         RE::NiPoint3  normal{};
         const char*   reason{ "" };
+        // The filter's own words where it had any, e.g. which water surface and at
+        // what heights. The bare reason name was not enough to tell a correct
+        // rejection from a false one.
+        std::string   detail;
         std::uint64_t timestampMs{ 0 };
     };
 
@@ -113,6 +119,9 @@ namespace DynamicSitAndLean
         // because it feeds the in-world markers.
         static constexpr std::size_t kRejectLogSize = 200;
         std::vector<RejectedProbe> GetRejectLogSnapshot() const;
+        // The objects behind "hazard" rejects, most frequent first. A live test saw
+        // 594 of them in one village with no idea what was causing them.
+        std::vector<std::pair<std::string, int>> GetTopHazardObjects(std::size_t count) const;
         bool                       IsQueueBusy() const;
         std::size_t                PendingProbeCount() const;
 
@@ -212,7 +221,8 @@ namespace DynamicSitAndLean
             const RE::NiPoint3& pos,
             const RE::NiPoint3& normal,
             RejectReason reason,
-            const SettingsData& cfg);
+            const SettingsData& cfg,
+            const char* detail = nullptr);
         void PruneRejected(std::uint64_t nowMs);
 
         static bool IsRefHazardOrFurniture(RE::TESObjectREFR* ref) noexcept;
@@ -238,7 +248,12 @@ namespace DynamicSitAndLean
             const RE::NiPoint3& walkPt,
             const RE::NiPoint3& normal,
             const SettingsData& cfg,
-            int& rayCounter);
+            int& rayCounter,
+            // Flags of the navmesh triangle under the approach point. Reported, not
+            // acted on: CommonLibSSE names seven of the sixteen bits and none is
+            // water, so whether a water bit exists here is a question for a live
+            // test, not something to guess at.
+            std::uint16_t* outNavFlags = nullptr);
 
         bool TryValidateSit(
             RE::TESObjectCELL* cell,
@@ -284,6 +299,7 @@ namespace DynamicSitAndLean
 
         mutable std::mutex                                                 statsMutex_;
         std::atomic<bool>                                                  hasRejected_{ false };
+        std::unordered_map<std::string, int> hazardObjects_;
         std::deque<RejectedProbe>                                          rejected_;
         std::deque<RejectedProbe>                                          rejectLog_;
         double                                                             lastScanMs_{ 0.0 };

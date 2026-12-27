@@ -5,6 +5,7 @@
 #include "Core/MathUtils.h"
 #include "Physics/SurfaceScanner.h"
 #include "World/MarkerManager.h"
+#include "World/WaterQuery.h"
 #include "World/NavMeshValidator.h"
 
 #include <nlohmann/json.hpp>
@@ -277,6 +278,10 @@ namespace DynamicSitAndLean
                 { "name", m.hitName },
                 { "model", m.hitModel }
             };
+            // Flags of the navmesh triangle under the approach point, raw. Asked
+            // for by a live test looking for a water bit; CommonLibSSE names none,
+            // so the number is reported and nothing is inferred from it.
+            j["navFlags"] = m.navFlags;
             // Not measured: reporting a number here would mean firing extra rays,
             // which would change what the scan costs. Left explicit rather than faked.
             j["clearance"] = nullptr;
@@ -313,10 +318,42 @@ namespace DynamicSitAndLean
             log.push_back(nlohmann::json{
                 { "kind", KindName(r.kind) },
                 { "reason", r.reason ? r.reason : "" },
+                { "detail", r.detail },
                 { "pos", Point(r.pos) },
                 { "ageMs", (nowMs > r.timestampMs) ? (nowMs - r.timestampMs) : 0 } });
         }
         root["recentRejects"] = std::move(log);
+
+        // What the "hazard" rejects were actually about. A live test counted 594 of
+        // them in Riverwood with nothing to name the cause.
+        {
+            nlohmann::json haz = nlohmann::json::array();
+            for (const auto& [name, n] : SurfaceScanner::Get().GetTopHazardObjects(10)) {
+                haz.push_back(nlohmann::json{ { "object", name }, { "count", n } });
+            }
+            root["topHazardObjects"] = std::move(haz);
+        }
+
+        // --- Water surfaces -------------------------------------------------
+        // Every water surface the engine has loaded, so a water rejection can be
+        // checked against the thing that caused it.
+        {
+            nlohmann::json waters = nlohmann::json::array();
+            for (const auto& s : WaterQuery::Get().GetSurfaces()) {
+                waters.push_back(nlohmann::json{
+                    { "index", s.index },
+                    { "name", s.name },
+                    { "min", nlohmann::json::array({ s.minX, s.minY, s.minZ }) },
+                    { "max", nlohmann::json::array({ s.maxX, s.maxY, s.maxZ }) },
+                    { "plane", nlohmann::json::array({ s.nx, s.ny, s.nz, s.constant }) },
+                    { "hasPlane", s.hasPlane } });
+            }
+            nlohmann::json water;
+            water["surfaces"] = std::move(waters);
+            water["skippedNoBounds"] = WaterQuery::Get().SkippedNoBoundsCount();
+            water["minDepth"] = 24.0f;
+            root["water"] = std::move(water);
+        }
 
         // --- Caps ----------------------------------------------------------
         nlohmann::json caps;
@@ -347,6 +384,19 @@ namespace DynamicSitAndLean
         dir["skipAtLimit"] = diag.atLimit;
         dir["skipOnCooldown"] = diag.onCooldown;
         dir["skipNotIdleYet"] = diag.notIdleYet;
+        dir["maxIdleSec"] = diag.maxIdleSec;
+        {
+            const auto w = IdleDirector::Get().GetWalkSnapshot();
+            dir["walk"] = nlohmann::json{
+                { "assigned", w.assigned },
+                { "replaced", w.replaced },
+                { "reassigned", w.reassigned },
+                { "arrived", w.arrived },
+                { "timedOut", w.timedOut },
+                { "gaveUp", w.gaveUp },
+                { "lastReplacedBy", w.lastReplacedBy }
+            };
+        }
         dir["directFail"] = diag.directFail;
         dir["failSamples"] = diag.sampleFails;
         dir["idleDelaySec"] = cfg.npcIdleDelaySec;

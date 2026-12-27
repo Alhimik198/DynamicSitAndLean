@@ -1,11 +1,11 @@
-cmake_minimum_required(VERSION 3.23)
+﻿cmake_minimum_required(VERSION 3.23)
 
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "" FORCE)
 
 project(
     DynamicSitAndLean
-    VERSION 1.3.3
+    VERSION 1.3.9
     DESCRIPTION "Dynamic Sit & Lean - procedural invisible furniture markers for NPC sitting and wall/rail leaning"
     LANGUAGES CXX
 )

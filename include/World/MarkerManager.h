@@ -31,6 +31,7 @@ namespace DynamicSitAndLean
         std::uint8_t        hitFormType{ 0 };
         std::string         hitName;
         std::string         hitModel;
+        std::uint16_t       navFlags{ 0 };
         std::uint64_t       createdMs{ 0 };
         std::uint64_t       lastUsedMs{ 0 };
         RE::ObjectRefHandle occupiedBy{};
@@ -101,7 +102,9 @@ namespace DynamicSitAndLean
             const RE::NiPoint3& surfacePt,
             MarkerKind kind,
             const SettingsData& cfg,
-            const char*& outReason);
+            const char*& outReason,
+            // Optional: the filter's own words, where it has any worth reading.
+            std::string* outDetail = nullptr);
 
         bool SpawnMarker(RE::TESObjectCELL* cell, const CandidateSpot& spot, const SettingsData& cfg);
         void Tick(float dtSec, const SettingsData& cfg);
@@ -188,6 +191,9 @@ namespace DynamicSitAndLean
                 float        topZ{ 0.0f };
             };
             std::vector<WaterVolume>  waters;
+            // Loose objects: a seat with a hammer or a tankard on it looks wrong
+            // when somebody sits through it.
+            std::vector<RE::NiPoint3> clutter;
             bool                      refsScanned{ false };
             bool                      anchorsQueued{ false };
         };

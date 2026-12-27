@@ -125,7 +125,7 @@ namespace DynamicSitAndLean
             : DirectorMode::kHybridDirector;
         d.language = (d.language == Language::kEnglish) ? Language::kEnglish : Language::kRussian;
         d.npcIdleDelaySec = std::clamp(d.npcIdleDelaySec, 1.0f, 60.0f);
-        d.directorReach = std::clamp(d.directorReach, 80.0f, 1200.0f);
+        d.directorReach = std::clamp(d.directorReach, 80.0f, 2000.0f);
         d.directorChance = std::clamp(d.directorChance, 0.0f, 1.0f);
         d.maxDirectedNPCs = std::clamp(d.maxDirectedNPCs, 1, 32);
         d.npcCooldownSec = std::clamp(d.npcCooldownSec, 5.0f, 300.0f);
@@ -436,9 +436,33 @@ namespace DynamicSitAndLean
         }
     }
 
+    namespace
+    {
+        // Words that contain a banned token but are not the banned thing. The list
+        // is matched by substring, so "fire" used to catch a woodpile (firewood)
+        // and "door" caught anything outdoor: in a live test the hazard filter
+        // refused 594 spots in Riverwood, a village full of firewood.
+        bool IsFalseTokenMatch(std::string_view text) noexcept
+        {
+            static constexpr std::array<std::string_view, 6> kNotBanned{
+                "firewood", "fire wood", "woodpile", "outdoor", "outdoors", "indoor"
+            };
+            for (const auto token : kNotBanned) {
+                if (ContainsAsciiCI(text, token)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     bool IsBlacklistedName(std::string_view text) noexcept
     {
         if (text.empty()) {
+            return false;
+        }
+        if (IsFalseTokenMatch(text)) {
+            // A woodpile is a seat, not a hazard; a door's name is not "outdoor".
             return false;
         }
 
@@ -471,6 +495,9 @@ namespace DynamicSitAndLean
             "smelter", "hearth", "fireplace", "burningbarrel", "coals",
             "embers", "lava", "firebowl", "firebarrel"
         };
+        if (IsFalseTokenMatch(text)) {
+            return false;
+        }
         for (const auto token : kFire) {
             if (ContainsAsciiCI(text, token)) {
                 return true;
@@ -515,6 +542,21 @@ namespace DynamicSitAndLean
                 changed = true;
             }
         }
+        if (d.formatVersion < 4) {
+            if (std::fabs(d.npcIdleDelaySec - 6.0f) < 0.05f) {
+                d.npcIdleDelaySec = 3.0f;
+                changed = true;
+            }
+        }
+        if (d.formatVersion < 3) {
+            // Both previous defaults are raised: a file that never saw version 2
+            // still holds 260 and would otherwise be left at 400 by the step above.
+            if (std::fabs(d.directorReach - 260.0f) < 0.5f ||
+                std::fabs(d.directorReach - 400.0f) < 0.5f) {
+                d.directorReach = 900.0f;
+                changed = true;
+            }
+        }
         d.formatVersion = kSettingsFormatVersion;
         return changed;
     }
@@ -535,6 +577,50 @@ namespace DynamicSitAndLean
         return false;
     }
 
+    bool IsClutterFormType(std::uint8_t formType) noexcept
+    {
+        // RE::FormType values, in decimal.
+        switch (formType) {
+        case 26:  // 0x1A Armor
+        case 27:  // 0x1B Book
+        case 30:  // 0x1E Ingredient
+        case 31:  // 0x1F Light - a lantern standing on the surface
+        case 32:  // 0x20 Misc - tools, crockery, ingots, the smith's hammer
+        case 33:  // 0x21 Apparatus
+        case 36:  // 0x24 MovableStatic - the usual loose clutter
+        case 41:  // 0x29 Weapon
+        case 42:  // 0x2A Ammo
+        case 45:  // 0x2D Key
+        case 46:  // 0x2E Potion
+        case 52:  // 0x34 SoulGem
+            return true;
+        default:
+            // Terrain, buildings, trees, furniture and containers are the world,
+            // not something lying on a seat.
+            return false;
+        }
+    }
+
+    bool IsClutteredSeatModel(std::string_view text) noexcept
+    {
+        if (text.empty()) {
+            return false;
+        }
+        // Work surfaces whose own model carries the tools: nothing separate to
+        // find in the cell, so the surface is named instead. A live test found
+        // NPCs sitting on the Whiterun smithy bench, on top of the press.
+        static constexpr std::array<std::string_view, 6> kCluttered{
+            "blacksmith", "smithbase", "tanningrack", "woodchopblock",
+            "alchemytable", "enchantingtable"
+        };
+        for (const auto token : kCluttered) {
+            if (ContainsAsciiCI(text, token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool IsRailUnsuitableFormType(std::uint8_t formType) noexcept
     {
         // 28 = Container. A chest of drawers has a flat top at rail height and
@@ -542,6 +628,21 @@ namespace DynamicSitAndLean
         // so it has to be excluded by what it is rather than by its shape.
         constexpr std::uint8_t kContainer = 28;
         return formType == kContainer;
+    }
+
+    std::uint64_t WalkTimeoutForDistance(float dist2D) noexcept
+    {
+        const float sec = 8.0f + std::max(dist2D, 0.0f) / 60.0f;
+        return static_cast<std::uint64_t>(std::clamp(sec, 8.0f, 45.0f) * 1000.0f);
+    }
+
+    float AccumulateIdle(float idleSec, float stepDist, float tickSec,
+                         float stepThreshold) noexcept
+    {
+        if (stepDist >= stepThreshold) {
+            return 0.0f;
+        }
+        return idleSec + tickSec;
     }
 
     PackageClass ClassifyPackageProcedure(std::int32_t procedureType) noexcept

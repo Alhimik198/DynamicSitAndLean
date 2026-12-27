@@ -114,6 +114,7 @@ namespace DynamicSitAndLean
             switch (r) {
             case RejectReason::kSideSlope: return "side_slope";
             case RejectReason::kHazard: return "hazard";
+            case RejectReason::kCluttered: return "cluttered";
             case RejectReason::kNoTop: return "no_top";
             case RejectReason::kHeight: return "height";
             case RejectReason::kSlope: return "slope";
@@ -152,8 +153,41 @@ namespace DynamicSitAndLean
             if (sv == "vanilla") return RejectReason::kVanilla;
             if (sv == "door") return RejectReason::kDoor;
             if (sv == "fire") return RejectReason::kFire;
-            if (sv == "water") return RejectReason::kWater;
+            if (sv.starts_with("water")) return RejectReason::kWater;
+            if (sv == "cluttered") return RejectReason::kCluttered;
             return RejectReason::kFiltered;
+        }
+
+        // Bit 9 of BSNavmeshTriangle::triangleFlags. Unnamed in CommonLibSSE;
+        // established from a live test where flooded spots read 0x800|0x200 and
+        // dry ones 0x800, 0x840 or 0x801.
+        constexpr std::uint16_t kNavFlagWater = 0x200;
+
+        // "name | model" for a reference, for the hazard tally.
+        std::string DescribeRef(RE::TESObjectREFR* ref)
+        {
+            if (!ref) {
+                return "<null>";
+            }
+            auto* base = ref->GetBaseObject();
+            if (!base) {
+                return "<no base>";
+            }
+            std::string out;
+            if (const char* edid = base->GetFormEditorID(); edid && *edid) {
+                out = edid;
+            } else if (const char* nm = base->GetName(); nm && *nm) {
+                out = nm;
+            }
+            if (const auto* model = skyrim_cast<RE::TESModel*>(base)) {
+                if (const char* path = model->GetModel(); path && *path) {
+                    if (!out.empty()) {
+                        out += " | ";
+                    }
+                    out += path;
+                }
+            }
+            return out.empty() ? std::format("0x{:08X}", base->GetFormID()) : out;
         }
 
         bool IsPiercableLayer(RE::COL_LAYER layer) noexcept
@@ -590,7 +624,8 @@ namespace DynamicSitAndLean
         const RE::NiPoint3& pos,
         const RE::NiPoint3& normal,
         RejectReason reason,
-        const SettingsData& cfg)
+        const SettingsData& cfg,
+        const char* detail)
     {
         const auto idx = static_cast<std::size_t>(reason);
         std::scoped_lock lk(statsMutex_);
@@ -603,6 +638,12 @@ namespace DynamicSitAndLean
             logged.pos = pos;
             logged.normal = normal;
             logged.reason = RejectReasonName(reason);
+            if (detail && *detail) {
+                logged.detail = detail;
+            }
+            if (reason == RejectReason::kHazard && detail && *detail && hazardObjects_.size() < 128) {
+                ++hazardObjects_[detail];
+            }
             logged.timestampMs = NowMs();
             rejectLog_.push_back(logged);
             while (rejectLog_.size() > kRejectLogSize) {
@@ -647,7 +688,8 @@ namespace DynamicSitAndLean
         const RE::NiPoint3& walkPt,
         const RE::NiPoint3& normal,
         const SettingsData& cfg,
-        int& rayCounter)
+        int& rayCounter,
+        std::uint16_t* outNavFlags)
     {
         if (!cfg.requireNavMesh) {
             return true;
@@ -655,6 +697,16 @@ namespace DynamicSitAndLean
         const auto nav = NavMeshValidator::Get().FindNearestPoint(cell, walkPt, walkPt.z, cfg.maxNavMeshDist, 42.0f);
         if (!nav.found) {
             RecordReject(kind, walkPt, normal, RejectReason::kNoNavMesh, cfg);
+            return false;
+        }
+        if (outNavFlags) {
+            *outNavFlags = nav.triangleFlags;
+        }
+        // Water, proven by measurement rather than by the header: in Whiterun every
+        // spot standing in the brook carried 0x200 and none of the dry spots did.
+        // CommonLibSSE leaves this bit unnamed, so the constant is ours.
+        if ((nav.triangleFlags & kNavFlagWater) != 0) {
+            RecordReject(kind, walkPt, normal, RejectReason::kWater, cfg, "navmesh water flag 0x200");
             return false;
         }
         if (nav.horizDist > 6.0f) {
@@ -684,7 +736,7 @@ namespace DynamicSitAndLean
             return false;
         }
         if (IsRefHazardOrFurniture(sideHit.ref)) {
-            RecordReject(MarkerKind::kSit, sideHit.point, sideHit.normal, RejectReason::kHazard, cfg);
+            RecordReject(MarkerKind::kSit, sideHit.point, sideHit.normal, RejectReason::kHazard, cfg, DescribeRef(sideHit.ref).c_str());
             return false;
         }
 
@@ -706,8 +758,23 @@ namespace DynamicSitAndLean
             return false;
         }
         if (IsRefHazardOrFurniture(topHit.ref)) {
-            RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kHazard, cfg);
+            RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kHazard, cfg, DescribeRef(topHit.ref).c_str());
             return false;
+        }
+        // A work surface whose own model carries the tools: the smith's bench has
+        // its press modelled into the nif, so no separate reference exists to find.
+        if (auto* topBase = topHit.ref ? topHit.ref->GetBaseObject() : nullptr) {
+            const char* edid = topBase->GetFormEditorID();
+            const char* model = nullptr;
+            if (const auto* m = skyrim_cast<RE::TESModel*>(topBase)) {
+                model = m->GetModel();
+            }
+            if ((edid && *edid && IsClutteredSeatModel(edid)) ||
+                (model && *model && IsClutteredSeatModel(model))) {
+                RecordReject(MarkerKind::kSit, topHit.point, topHit.normal, RejectReason::kCluttered, cfg,
+                    DescribeRef(topHit.ref).c_str());
+                return false;
+            }
         }
 
         const float seatH = topHit.point.z - floorZ;
@@ -728,9 +795,12 @@ namespace DynamicSitAndLean
             seatCenter.y,
             Math::SitMarkerZ(topHit.point.z, cfg.seatZOffset)
         };
+        std::uint16_t navFlags = 0;
         const char* filterReason = nullptr;
-        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kSit, cfg, filterReason)) {
-            RecordReject(MarkerKind::kSit, topHit.point, sideHit.normal, MapFilterReason(filterReason), cfg);
+        std::string filterDetail;
+        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kSit, cfg, filterReason, &filterDetail)) {
+            RecordReject(MarkerKind::kSit, topHit.point, sideHit.normal, MapFilterReason(filterReason), cfg,
+                filterDetail.empty() ? filterReason : filterDetail.c_str());
             return false;
         }
 
@@ -749,7 +819,7 @@ namespace DynamicSitAndLean
             RecordReject(MarkerKind::kSit, appFloor.point, appFloor.normal, RejectReason::kWater, cfg);
             return false;
         }
-        if (!ValidateNavMeshReachability(cell, world, filterInfo, MarkerKind::kSit, appFloor.point, sideHit.normal, cfg, rayCounter)) {
+        if (!ValidateNavMeshReachability(cell, world, filterInfo, MarkerKind::kSit, appFloor.point, sideHit.normal, cfg, rayCounter, &navFlags)) {
             return false;
         }
 
@@ -796,6 +866,7 @@ namespace DynamicSitAndLean
 
         FillHitInfo(outSpot, topHit.ref);
         outSpot.kind = MarkerKind::kSit;
+        outSpot.navFlags = navFlags;
         outSpot.markerPos = markerPos;
         outSpot.yaw = Math::HeadingYawFromDir(outN.x, outN.y);
         outSpot.surfacePt = topHit.point;
@@ -822,7 +893,7 @@ namespace DynamicSitAndLean
             return false;
         }
         if (IsRefHazardOrFurniture(wallHit.ref)) {
-            RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, RejectReason::kHazard, cfg);
+            RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, RejectReason::kHazard, cfg, DescribeRef(wallHit.ref).c_str());
             return false;
         }
 
@@ -847,12 +918,15 @@ namespace DynamicSitAndLean
         }
 
         const RE::NiPoint3 markerPos{ stand.x, stand.y, stFloor.point.z };
+        std::uint16_t navFlags = 0;
         const char* filterReason = nullptr;
-        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, wallHit.point, MarkerKind::kWallLean, cfg, filterReason)) {
-            RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, MapFilterReason(filterReason), cfg);
+        std::string filterDetail;
+        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, wallHit.point, MarkerKind::kWallLean, cfg, filterReason, &filterDetail)) {
+            RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, MapFilterReason(filterReason), cfg,
+                filterDetail.empty() ? filterReason : filterDetail.c_str());
             return false;
         }
-        if (!ValidateNavMeshReachability(cell, world, filterInfo, MarkerKind::kWallLean, stFloor.point, wallHit.normal, cfg, rayCounter)) {
+        if (!ValidateNavMeshReachability(cell, world, filterInfo, MarkerKind::kWallLean, stFloor.point, wallHit.normal, cfg, rayCounter, &navFlags)) {
             return false;
         }
 
@@ -901,6 +975,7 @@ namespace DynamicSitAndLean
 
         FillHitInfo(outSpot, wallHit.ref);
         outSpot.kind = MarkerKind::kWallLean;
+        outSpot.navFlags = navFlags;
         outSpot.markerPos = markerPos;
         outSpot.yaw = Math::HeadingYawFromDir(outN.x, outN.y);
         outSpot.surfacePt = { hitP.x, hitP.y, stFloor.point.z + 58.0f };
@@ -926,7 +1001,7 @@ namespace DynamicSitAndLean
             return false;
         }
         if (IsRefHazardOrFurniture(railHit.ref)) {
-            RecordReject(MarkerKind::kRailLean, railHit.point, railHit.normal, RejectReason::kHazard, cfg);
+            RecordReject(MarkerKind::kRailLean, railHit.point, railHit.normal, RejectReason::kHazard, cfg, DescribeRef(railHit.ref).c_str());
             return false;
         }
         // A rail is a long narrow top edge with empty space behind it. A barrel or
@@ -975,12 +1050,15 @@ namespace DynamicSitAndLean
         }
 
         const RE::NiPoint3 markerPos{ stand.x, stand.y, stFloor.point.z };
+        std::uint16_t navFlags = 0;
         const char* filterReason = nullptr;
-        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kRailLean, cfg, filterReason)) {
-            RecordReject(MarkerKind::kRailLean, topHit.point, railHit.normal, MapFilterReason(filterReason), cfg);
+        std::string filterDetail;
+        if (!MarkerManager::Get().IsSpotAllowed(cell, markerPos, topHit.point, MarkerKind::kRailLean, cfg, filterReason, &filterDetail)) {
+            RecordReject(MarkerKind::kRailLean, topHit.point, railHit.normal, MapFilterReason(filterReason), cfg,
+                filterDetail.empty() ? filterReason : filterDetail.c_str());
             return false;
         }
-        if (!ValidateNavMeshReachability(cell, world, filterInfo, MarkerKind::kRailLean, stFloor.point, railHit.normal, cfg, rayCounter)) {
+        if (!ValidateNavMeshReachability(cell, world, filterInfo, MarkerKind::kRailLean, stFloor.point, railHit.normal, cfg, rayCounter, &navFlags)) {
             return false;
         }
 
@@ -1021,6 +1099,7 @@ namespace DynamicSitAndLean
 
         FillHitInfo(outSpot, topHit.ref);
         outSpot.kind = MarkerKind::kRailLean;
+        outSpot.navFlags = navFlags;
         outSpot.markerPos = markerPos;
         outSpot.yaw = Math::HeadingYawFromDir(outN.x, outN.y);
         outSpot.surfacePt = topHit.point;
@@ -1277,6 +1356,20 @@ namespace DynamicSitAndLean
     {
         std::scoped_lock lk(statsMutex_);
         return { rejectLog_.begin(), rejectLog_.end() };
+    }
+
+    std::vector<std::pair<std::string, int>> SurfaceScanner::GetTopHazardObjects(std::size_t count) const
+    {
+        std::vector<std::pair<std::string, int>> out;
+        {
+            std::scoped_lock lk(statsMutex_);
+            out.assign(hazardObjects_.begin(), hazardObjects_.end());
+        }
+        std::ranges::sort(out, [](const auto& a, const auto& b) { return a.second > b.second; });
+        if (out.size() > count) {
+            out.resize(count);
+        }
+        return out;
     }
 
     bool SurfaceScanner::IsQueueBusy() const

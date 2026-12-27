@@ -38,7 +38,9 @@ namespace DynamicSitAndLean
     // Bumped whenever a default changes in a way an existing INI should pick up.
     // 1 = no version key (anything written before 1.3.3).
     // 2 = fDirectorReach default raised 260 -> 400.
-    inline constexpr int kSettingsFormatVersion = 2;
+    // 3 = fDirectorReach default raised 400 -> 900.
+    // 4 = fNpcIdleDelaySec default lowered 6 -> 3.
+    inline constexpr int kSettingsFormatVersion = 4;
 
     struct SettingsData
     {
@@ -89,8 +91,13 @@ namespace DynamicSitAndLean
 
         // [Director]
         DirectorMode directorMode{ DirectorMode::kHybridDirector };
-        float        npcIdleDelaySec{ 6.0f };
-        float        directorReach{ 400.0f };
+        // 3, not 6: measured in a village, residents stood for up to 5.5 s and then
+        // moved on, so a 6 s threshold was almost never reached.
+        float        npcIdleDelaySec{ 3.0f };
+        // 900, not 400: measured in a village, the nearest free marker for a
+        // standing resident was 235, 616, 673, 1846 and 2254 units away, so at 400
+        // almost nobody reached one. The NPC walks there by navmesh anyway.
+        float        directorReach{ 900.0f };
         float        directorChance{ 0.65f };
         int          maxDirectedNPCs{ 6 };
         float        npcCooldownSec{ 45.0f };
@@ -151,6 +158,14 @@ namespace DynamicSitAndLean
     // cell's own water level, so a stream built from statics is invisible to it.
     bool         IsWaterName(std::string_view text) noexcept;
 
+    // A seat with something lying on it. Two halves, both testable:
+    //  - the object type: loose gear, tools and crockery count as clutter, the
+    //    world itself (terrain, buildings, trees) does not;
+    //  - the seat itself: a smith's workbench has its press modelled into the nif,
+    //    so no separate reference exists to find and the model has to be named.
+    bool         IsClutterFormType(std::uint8_t formType) noexcept;
+    bool         IsClutteredSeatModel(std::string_view text) noexcept;
+
     // Form types that must never become a RAIL lean surface. Takes the raw
     // RE::FormType value so it stays unit-testable without Skyrim headers.
     bool         IsRailUnsuitableFormType(std::uint8_t formType) noexcept;
@@ -162,6 +177,22 @@ namespace DynamicSitAndLean
     // actors were skipped for exactly that reason and nobody ever sat down.
     // Takes the raw enum value so it stays testable without Skyrim headers.
     PackageClass ClassifyPackageProcedure(std::int32_t procedureType) noexcept;
+
+    // How long an actor has been standing about. The first version anchored the
+    // position on the first sighting and never moved the anchor while the actor
+    // counted as still, so a slow drift - a sweeping or shuffling NPC - crossed
+    // the threshold after a few seconds and wiped the counter every time. In a
+    // live test five NPCs stood for over 30 s and never once "stood still" for 6.
+    // Measuring the step between ticks instead separates standing from walking:
+    // a walk covers tens of units per tick, an idle animation a few.
+    float AccumulateIdle(float idleSec, float stepDist, float tickSec,
+                         float stepThreshold) noexcept;
+
+    // How long a directed walk may take. A flat 16 s came from when the director's
+    // reach was 400 units; at a walk an NPC covers roughly 60 units a second, so a
+    // 900-unit walk was cut off long before arrival. The ceiling is there so a
+    // stuck actor still hands the marker back.
+    std::uint64_t WalkTimeoutForDistance(float dist2D) noexcept;
     std::optional<std::uint32_t> ParseDirectInputKeySpec(std::string_view spec) noexcept;
     std::string                  FormatDirectInputKeyCode(std::uint32_t code);
     std::uint32_t                ResolveEditorHotkeyCode(std::string_view spec) noexcept;

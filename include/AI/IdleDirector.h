@@ -48,12 +48,32 @@ namespace DynamicSitAndLean
             // Distinct actors behind the counts above. The loop runs twice a second,
             // so "eligible" counts the same person about 24 times per window.
             int                      distinctEligible{ 0 };
+            // The highest idle time any eligible actor reached this window, next to
+            // fNpcIdleDelaySec: the two numbers together say whether the threshold
+            // is unreachable or merely not reached yet.
+            float                    maxIdleSec{ 0.0f };
             std::vector<std::string> sampleFails;
             int                      invited{ 0 };
             int                      guided{ 0 };
             std::vector<std::string> samplePkgRejects;
             float                    elapsedSec{ 0.0f };
         };
+
+        // What happens to a directed walk. A live test could not tell a package
+        // the engine had replaced from a walk that was merely slow: both ended as
+        // "Walk cancelled/timeout".
+        struct WalkCounters
+        {
+            int         assigned{ 0 };
+            int         replaced{ 0 };   // the engine put its own package back
+            int         reassigned{ 0 }; // and we put ours on again
+            int         arrived{ 0 };
+            int         timedOut{ 0 };
+            int         gaveUp{ 0 };     // replaced more than kMaxReassigns times
+            std::string lastReplacedBy; // the package that displaced ours
+        };
+
+        [[nodiscard]] WalkCounters GetWalkSnapshot() const;
 
         [[nodiscard]] DiagCounters GetDiagSnapshot() const;
 
@@ -86,6 +106,13 @@ namespace DynamicSitAndLean
             float               floorZ{ 0.0f };
             Phase               phase{ Phase::kWalking };
             std::uint64_t       startedMs{ 0 };
+            // The package we put on the actor, and how often the engine has taken
+            // it off again. Without this a replaced package looked exactly like a
+            // slow walk, and both ended as "Walk cancelled/timeout".
+            RE::FormID          packageID{ 0 };
+            int                 reassigns{ 0 };
+            std::uint64_t       nextPkgCheckMs{ 0 };
+            std::uint64_t       timeoutMs{ 16000 };
         };
 
         IdleDirector() = default;
@@ -102,6 +129,7 @@ namespace DynamicSitAndLean
         std::mt19937                             rng_{ std::random_device{}() };
         RE::BGSKeyword*                          npcKeyword_{ nullptr };
         DiagCounters                             diag_{};
+        WalkCounters                             diagWalk_{};
         std::unordered_set<RE::FormID>           diagSeen_;
         DiagCounters                             lastDiag_{};
         mutable std::mutex                       diagMutex_;

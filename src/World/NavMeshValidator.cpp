@@ -38,7 +38,8 @@ namespace DynamicSitAndLean
         tris_.reserve(triCount);
     }
 
-    void NavMeshSpatialGrid::AddTriangle(const Math::Vec3& a, const Math::Vec3& b, const Math::Vec3& c)
+    void NavMeshSpatialGrid::AddTriangle(const Math::Vec3& a, const Math::Vec3& b, const Math::Vec3& c,
+                                         std::uint16_t flags)
     {
         if (!Math::IsFinite(a) || !Math::IsFinite(b) || !Math::IsFinite(c)) {
             return;
@@ -57,6 +58,7 @@ namespace DynamicSitAndLean
         rec.maxY = std::max({ a.y, b.y, c.y });
         rec.minZ = std::min({ a.z, b.z, c.z });
         rec.maxZ = std::max({ a.z, b.z, c.z });
+        rec.flags = flags;
 
         const std::int32_t bx0 = BucketCoord(rec.minX);
         const std::int32_t bx1 = BucketCoord(rec.maxX);
@@ -82,7 +84,8 @@ namespace DynamicSitAndLean
         float maxHorizDist,
         float maxVertDist,
         Math::Vec3& outClosest,
-        float& outHorizDist) const noexcept
+        float& outHorizDist,
+        std::uint16_t* outFlags) const noexcept
     {
         if (tris_.empty() || maxHorizDist < 0.0f || maxVertDist < 0.0f) {
             return false;
@@ -97,6 +100,7 @@ namespace DynamicSitAndLean
         float      bestDistSq = maxHorizDist * maxHorizDist;
         float      bestDist = maxHorizDist;
         Math::Vec3 bestPt{};
+        std::uint16_t bestFlags = 0;
 
         for (std::int32_t by = by0; by <= by1; ++by) {
             for (std::int32_t bx = bx0; bx <= bx1; ++bx) {
@@ -129,9 +133,13 @@ namespace DynamicSitAndLean
                         bestDistSq = d2;
                         bestDist = std::sqrt(d2);
                         bestPt = q;
+                        bestFlags = t.flags;
                         if (bestDistSq <= 1.0f) {
                             outClosest = bestPt;
                             outHorizDist = bestDist;
+                            if (outFlags) {
+                                *outFlags = bestFlags;
+                            }
                             return true;
                         }
                     }
@@ -144,6 +152,9 @@ namespace DynamicSitAndLean
         }
         outClosest = bestPt;
         outHorizDist = bestDist;
+        if (outFlags) {
+            *outFlags = bestFlags;
+        }
         return true;
     }
 
@@ -240,7 +251,8 @@ namespace DynamicSitAndLean
                     grid.AddTriangle(
                         Math::ToVec3(verts[t.vertices[0]].location),
                         Math::ToVec3(verts[t.vertices[1]].location),
-                        Math::ToVec3(verts[t.vertices[2]].location));
+                        Math::ToVec3(verts[t.vertices[2]].location),
+                        static_cast<std::uint16_t>(t.triangleFlags.underlying()));
                 }
             }
         }
@@ -268,11 +280,13 @@ namespace DynamicSitAndLean
             }
             Math::Vec3 pt{};
             float dist = 0.0f;
-            if (grid->QueryNearest(qPos, floorZ, curMaxDist, maxVertDist, pt, dist)) {
+            std::uint16_t triFlags = 0;
+            if (grid->QueryNearest(qPos, floorZ, curMaxDist, maxVertDist, pt, dist, &triFlags)) {
                 if (!best.found || dist < best.horizDist) {
                     best.found = true;
                     best.closestPt = Math::ToNi(pt);
                     best.horizDist = dist;
+                    best.triangleFlags = triFlags;
                     best.vertDelta = std::fabs(pt.z - floorZ);
                     curMaxDist = dist;
                     if (dist <= 1.0f) {

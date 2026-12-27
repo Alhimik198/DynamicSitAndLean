@@ -21,6 +21,11 @@ namespace DynamicSitAndLean
         float      maxY{ 0.0f };
         float      minZ{ 0.0f };
         float      maxZ{ 0.0f };
+        // The navmesh triangle's own flags, carried through so a caller can ask
+        // what the engine says about the ground here. CommonLibSSE names only
+        // seven of the sixteen bits, and none of them is water, so the raw value
+        // is reported rather than interpreted.
+        std::uint16_t flags{ 0 };
     };
 
     class NavMeshSpatialGrid
@@ -30,7 +35,8 @@ namespace DynamicSitAndLean
 
         void Clear();
         void Reserve(std::size_t triCount);
-        void AddTriangle(const Math::Vec3& a, const Math::Vec3& b, const Math::Vec3& c);
+        void AddTriangle(const Math::Vec3& a, const Math::Vec3& b, const Math::Vec3& c,
+                         std::uint16_t flags = 0);
 
         bool        Empty() const noexcept { return tris_.empty(); }
         std::size_t TriangleCount() const noexcept { return tris_.size(); }
@@ -41,7 +47,8 @@ namespace DynamicSitAndLean
             float maxHorizDist,
             float maxVertDist,
             Math::Vec3& outClosest,
-            float& outHorizDist) const noexcept;
+            float& outHorizDist,
+            std::uint16_t* outFlags = nullptr) const noexcept;
 
     private:
         std::vector<NavTriRecord>                                tris_;
@@ -55,6 +62,8 @@ namespace DynamicSitAndLean
         RE::NiPoint3 closestPt{};
         float        horizDist{ 0.0f };
         float        vertDelta{ 0.0f };
+        // Flags of the triangle the point landed on; 0 when nothing was found.
+        std::uint16_t triangleFlags{ 0 };
     };
 
     // Result of a cell gather. Fixed capacity (the exterior grid is at most 5x5 = 25

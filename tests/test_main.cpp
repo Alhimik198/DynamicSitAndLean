@@ -608,11 +608,18 @@ namespace
         using DynamicSitAndLean::SettingsData;
         using DynamicSitAndLean::kSettingsFormatVersion;
 
-        // An INI written before the version key existed, holding the old default.
+        // An INI written before the version key existed, holding the oldest default.
         auto old = ParseIniText("[Director]\nfDirectorReach = 260\n");
         Check(old.formatVersion == 1, "an INI with no version key is version 1");
         Check(MigrateSettings(old), "migration reports that it changed something");
-        Check(std::fabs(old.directorReach - 400.0f) < 0.01f, "the old default is raised");
+        Check(std::fabs(old.directorReach - 900.0f) < 0.01f,
+              "260 is raised all the way to the current default, not just to 400");
+
+        // A file that stopped at version 2 holds 400 and must be raised too.
+        auto v2 = ParseIniText("[General]\niSettingsVersion = 2\n[Director]\nfDirectorReach = 400\n");
+        Check(v2.formatVersion == 2, "the version key is read");
+        Check(MigrateSettings(v2), "a version 2 file still has a step to take");
+        Check(std::fabs(v2.directorReach - 900.0f) < 0.01f, "400 is raised to 900");
         Check(old.formatVersion == kSettingsFormatVersion, "and the version is stamped");
         Check(!MigrateSettings(old), "migrating twice changes nothing");
 
@@ -622,23 +629,174 @@ namespace
         Check(std::fabs(chosen.directorReach - 180.0f) < 0.01f, "and keeps its number");
 
         // A current file is left alone entirely.
-        auto current = ParseIniText("[General]\niSettingsVersion = 2\n[Director]\nfDirectorReach = 260\n");
-        Check(current.formatVersion == 2, "the version key is read");
+        auto current = ParseIniText("[General]\niSettingsVersion = 4\n[Director]\nfDirectorReach = 260\n");
+        Check(current.formatVersion == 4, "the current version key is read");
         Check(!MigrateSettings(current), "a current file needs no migration");
         Check(std::fabs(current.directorReach - 260.0f) < 0.01f,
               "so 260 stays when the file already knows about the change");
 
         // The key survives a round trip through the writer.
         const auto text = DynamicSitAndLean::SerializeIniText(SettingsData{});
-        Check(text.find("iSettingsVersion = 2") != std::string::npos,
+        Check(text.find("iSettingsVersion = 4") != std::string::npos,
               "the writer stamps the version");
+        Check(std::fabs(SettingsData{}.directorReach - 900.0f) < 0.01f,
+              "the shipped default is the one the migration raises to");
+        // Version 4 lowers the idle delay; an untouched 6 becomes 3, a chosen value stays.
+        auto v3 = ParseIniText("[General]\niSettingsVersion = 3\n[Director]\nfNpcIdleDelaySec = 6\n");
+        Check(MigrateSettings(v3), "a version 3 file still has the idle-delay step");
+        Check(std::fabs(v3.npcIdleDelaySec - 3.0f) < 0.01f, "6 seconds becomes 3");
+        auto v3b = ParseIniText("[General]\niSettingsVersion = 3\n[Director]\nfNpcIdleDelaySec = 10\n");
+        MigrateSettings(v3b);
+        Check(std::fabs(v3b.npcIdleDelaySec - 10.0f) < 0.01f, "a chosen idle delay is kept");
+    }
+
+    // Live session: in Whiterun the brook was cleared correctly, but dry SIT spots
+    // on the bridge parapet went with it, and Riverwood lost every marker
+    // (water 150). The plane was being extrapolated far past the water it belongs
+    // to, and the footprint came from a sphere spanning the whole village.
+    void TestWaterRejectRule()
+    {
+        using DynamicSitAndLean::WaterRejectsSpot;
+
+        float wz = 0.0f;
+        // A brook: surface at -3700, volume from -3760 to -3680.
+        Check(WaterRejectsSpot(-3700.0f, true, -3760.0f, -3680.0f, -3841.0f, 24.0f, 0.3f, wz),
+              "a spot 141 units under the surface is water");
+        Check(std::fabs(wz - (-3700.0f)) < 0.01f, "and reports the surface height");
+
+        // The bridge parapet: dry ground above the same brook.
+        Check(!WaterRejectsSpot(-3700.0f, true, -3760.0f, -3680.0f, -3589.0f, 24.0f, 0.3f, wz),
+              "ground above the surface is not water");
+
+        // Ankle deep is not a reason to refuse a seat.
+        Check(!WaterRejectsSpot(-3700.0f, true, -3760.0f, -3680.0f, -3710.0f, 24.0f, 0.3f, wz),
+              "10 units of water is below the depth threshold");
+        Check(WaterRejectsSpot(-3700.0f, true, -3760.0f, -3680.0f, -3730.0f, 24.0f, 0.3f, wz),
+              "30 units of water is over it");
+
+        // The bug itself: a sloping river whose plane, extended sideways, rises
+        // above the bank. The plane height then leaves the volume's own slab.
+        Check(!WaterRejectsSpot(-3500.0f, true, -3760.0f, -3680.0f, -3600.0f, 24.0f, 0.3f, wz),
+              "a plane height above the volume is an extrapolation, not water");
+        Check(!WaterRejectsSpot(-3900.0f, true, -3760.0f, -3680.0f, -3950.0f, 24.0f, 0.3f, wz),
+              "and so is one below it");
+
+        // No solvable plane: must not guess.
+        Check(!WaterRejectsSpot(0.0f, false, -3760.0f, -3680.0f, -3841.0f, 24.0f, 0.3f, wz),
+              "without a plane nothing is refused");
+
+        // A streambed below a thin surface slab is still under that water.
+        Check(WaterRejectsSpot(-3700.0f, true, -3710.0f, -3690.0f, -3841.0f, 24.0f, 0.3f, wz),
+              "a bed below a thin slab counts, the slab is only the surface");
+
+        // But a floor hundreds of units down is another storey, not a wet seat.
+        Check(!WaterRejectsSpot(-3700.0f, true, -3760.0f, -3680.0f, -4200.0f, 24.0f, 0.3f, wz),
+              "500 units below the surface is a cellar, not water");
+        // The remaining live failure: the brook reports plane [0,0,1,-3520.23] with
+        // a box 423 units tall. A horizontal plane inside a tall volume is the
+        // reference's own z, not the sloping surface, and believing it removed dry
+        // seats 250 units below it.
+        Check(!WaterRejectsSpot(-3520.0f, true, -3850.0f, -3427.0f, -3589.0f, 24.0f, 1.0f, wz),
+              "a flat plane in a 423-unit box is not a surface height");
+        Check(!WaterRejectsSpot(-3520.0f, true, -3850.0f, -3427.0f, -3841.0f, 24.0f, 1.0f, wz),
+              "and nothing under it is refused either, dry or wet");
+        // A flat plane in a thin slab is an ordinary pond and still counts.
+        Check(WaterRejectsSpot(-3700.0f, true, -3730.0f, -3690.0f, -3760.0f, 24.0f, 1.0f, wz),
+              "a flat pond in a 40-unit slab still refuses a spot under it");
+    }
+
+    // Live session: five NPCs stood for over 30 s and never once "stood still" for
+    // 6 s, so skipNotIdleYet was 120 of 120 and nobody was ever invited.
+    void TestIdleAccumulation()
+    {
+        using DynamicSitAndLean::AccumulateIdle;
+
+        constexpr float tick = 0.5f;
+        constexpr float thr = 16.0f;
+
+        // Standing with an idle animation: a couple of units per tick.
+        float idle = 0.0f;
+        for (int i = 0; i < 12; ++i) {
+            idle = AccumulateIdle(idle, 2.0f, tick, thr);
+        }
+        Check(std::fabs(idle - 6.0f) < 0.01f, "standing reaches the 6 s threshold in 12 ticks");
+
+        // The regression: a slow drift of 3 units a tick. Against a fixed anchor
+        // this crossed 12 units after four ticks and reset forever; per tick it
+        // must keep counting.
+        idle = 0.0f;
+        for (int i = 0; i < 20; ++i) {
+            idle = AccumulateIdle(idle, 3.0f, tick, thr);
+        }
+        Check(idle >= 6.0f, "a slow drift still counts as standing about");
+
+        // Walking must still reset: roughly 45-75 units in half a second.
+        idle = 10.0f;
+        Check(AccumulateIdle(idle, 60.0f, tick, thr) == 0.0f, "walking resets the counter");
+        Check(AccumulateIdle(idle, 16.0f, tick, thr) == 0.0f, "the threshold itself resets");
+        Check(AccumulateIdle(idle, 15.9f, tick, thr) > 10.0f, "just under it keeps counting");
+    }
+
+    // Live session: "fire" matched firewood, so a woodpile counted as a hazard
+    // (594 hazard rejects in one village), and "door" matched outdoor.
+    void TestFalseTokenMatches()
+    {
+        using DynamicSitAndLean::IsBlacklistedName;
+        using DynamicSitAndLean::IsFireHazardName;
+
+        Check(!IsBlacklistedName("FirewoodPile01"), "firewood is not fire");
+        Check(!IsFireHazardName("WRFirewood01"), "and not a fire hazard either");
+        Check(!IsBlacklistedName("OutdoorBench01"), "outdoor is not a door");
+        Check(!IsBlacklistedName("WoodPileSmall"), "a woodpile is a seat");
+
+        // The real things must still be caught.
+        Check(IsBlacklistedName("CampfireLit01"), "a campfire is still banned");
+        Check(IsFireHazardName("WRBrazier01"), "a brazier is still a hazard");
+        Check(IsBlacklistedName("DoorWoodSingle"), "a door is still banned");
+        Check(IsBlacklistedName("ForgeMarker"), "a forge is still banned");
+    }
+
+    // Live session: Adrianna sat on the Whiterun smithy bench, on top of the press.
+    void TestClutteredSeat()
+    {
+        using DynamicSitAndLean::IsClutterFormType;
+        using DynamicSitAndLean::IsClutteredSeatModel;
+
+        // RE::FormType values in decimal.
+        Check(IsClutterFormType(32), "Misc (a hammer, a tankard) is clutter");
+        Check(IsClutterFormType(41), "Weapon is clutter");
+        Check(IsClutterFormType(36), "MovableStatic is clutter");
+        Check(IsClutterFormType(31), "Light (a standing lantern) is clutter");
+        Check(!IsClutterFormType(34), "Static is the world, not clutter");
+        Check(!IsClutterFormType(38), "Tree is not clutter");
+        Check(!IsClutterFormType(40), "Furniture is not clutter");
+        Check(!IsClutterFormType(28), "Container is handled by the rail rule, not here");
+
+        Check(IsClutteredSeatModel("Meshes\\Clutter\\WRBlackSmithBase.nif"),
+              "the smith's bench is a cluttered surface");
+        Check(IsClutteredSeatModel("TanningRack01"), "so is a tanning rack");
+        Check(!IsClutteredSeatModel("WRBench01"), "an ordinary bench is not");
+        Check(!IsClutteredSeatModel(""), "and an empty name is not");
+    }
+
+    // Live session: a 354-unit walk ended as "Walk cancelled/timeout" at 16 s flat,
+    // a limit set back when the reach was 400.
+    void TestWalkTimeout()
+    {
+        using DynamicSitAndLean::WalkTimeoutForDistance;
+
+        Check(WalkTimeoutForDistance(0.0f) == 8000, "the floor is 8 seconds");
+        Check(WalkTimeoutForDistance(354.0f) == 13900, "354 units gets about 14 seconds");
+        Check(WalkTimeoutForDistance(900.0f) == 23000, "900 units gets 23 seconds");
+        Check(WalkTimeoutForDistance(5000.0f) == 45000, "and the ceiling is 45 seconds");
+        Check(WalkTimeoutForDistance(-10.0f) == 8000, "a negative distance cannot shorten it");
     }
 
     void TestSettingsVersionAndScanDirty()
     {
         using namespace DynamicSitAndLean;
         SettingsData def{};
-        Check(Near(def.directorReach, 400.0f), "default directorReach should be 400.0");
+        Check(Near(def.directorReach, 900.0f), "default directorReach should be 900.0");
 
         auto& settings = Settings::Get();
         settings.Apply(def);
@@ -685,6 +843,11 @@ int main()
     TestWaterPlaneHeight();
     TestWaterFootprint();
     TestSettingsMigration();
+    TestWaterRejectRule();
+    TestIdleAccumulation();
+    TestFalseTokenMatches();
+    TestClutteredSeat();
+    TestWalkTimeout();
     if (g_failures > 0) {
         std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
         return 1;

@@ -220,6 +220,9 @@ namespace DynamicSitAndLean
             const auto ft = base->GetFormType();
             const RE::NiPoint3 pos = ref->GetPosition();
 
+            if (needRefs && IsClutterFormType(static_cast<std::uint8_t>(ft))) {
+                cache.clutter.push_back(pos);
+            }
             if (needRefs && IsWaterRef(base, ft)) {
                 CellCache::WaterVolume wv{};
                 wv.centre = pos;
@@ -478,7 +481,8 @@ namespace DynamicSitAndLean
         const RE::NiPoint3& surfacePt,
         MarkerKind kind,
         const SettingsData& cfg,
-        const char*& outReason)
+        const char*& outReason,
+        std::string* outDetail)
     {
         if (!cell) {
             outReason = "no_cell";
@@ -532,9 +536,20 @@ namespace DynamicSitAndLean
         // The engine's own water surfaces, which belong to no particular cell: a
         // river segment registered in a neighbouring cell still covers this point,
         // and the surface carries its slope, so a sloping river reads correctly.
-        if (WaterQuery::Get().IsUnderWater(markerPos.x, markerPos.y, markerPos.z)) {
-            outReason = "water";
-            return false;
+        {
+            WaterQuery::Hit hit{};
+            if (WaterQuery::Get().IsUnderWater(markerPos.x, markerPos.y, markerPos.z, 24.0f, &hit)) {
+                // Spelled out so a false reject can be read without guessing which
+                // surface did it: a live test needed exactly this.
+                outReason = "water";
+                if (outDetail) {
+                    *outDetail = std::format(
+                        "surface #{} '{}' waterZ={:.0f} floorZ={:.0f} depth={:.0f} box z {:.0f}..{:.0f}",
+                        hit.index, hit.name, hit.waterZ, hit.floorZ, hit.waterZ - hit.floorZ,
+                        hit.boxMinZ, hit.boxMaxZ);
+                }
+                return false;
+            }
         }
 
         // 320 is a floor, not a filter radius: water volumes are rectangles tested
@@ -563,14 +578,42 @@ namespace DynamicSitAndLean
                 // Water first: standing in a stream is worse than standing near a
                 // door, and the check is a footprint test, not a radius.
                 for (const auto& wv : cit->second.waters) {
-                    if (markerPos.z >= wv.topZ + 8.0f) {
-                        continue;  // the spot is above the water surface
+                    // Same depth rule as WaterQuery: ankle-deep is not a reason to
+                    // refuse a seat, and water hundreds of units up is a storey.
+                    const float depth = wv.topZ - markerPos.z;
+                    if (depth <= 24.0f || depth > 300.0f) {
+                        continue;
                     }
                     if (std::fabs(markerPos.x - wv.centre.x) <= wv.halfX &&
-                        std::fabs(markerPos.y - wv.centre.y) <= wv.halfY &&
-                        markerPos.z > wv.topZ - 400.0f) {
+                        std::fabs(markerPos.y - wv.centre.y) <= wv.halfY) {
                         outReason = "water";
+                        if (outDetail) {
+                            *outDetail = std::format(
+                                "small water object at [{:.0f},{:.0f},{:.0f}] depth={:.0f}",
+                                wv.centre.x, wv.centre.y, wv.topZ, depth);
+                        }
                         return false;
+                    }
+                }
+                // Something lying on the seat. Only for SIT: a hammer beside a
+                // wall does not stop anyone leaning on it.
+                if (kind == MarkerKind::kSit) {
+                    for (const auto& cp : cit->second.clutter) {
+                        const float dx = cp.x - surfacePt.x;
+                        const float dy = cp.y - surfacePt.y;
+                        if (dx * dx + dy * dy > 30.0f * 30.0f) {
+                            continue;
+                        }
+                        const float dz = cp.z - surfacePt.z;
+                        if (dz >= -4.0f && dz <= 25.0f) {
+                            outReason = "cluttered";
+                            if (outDetail) {
+                                *outDetail = std::format(
+                                    "object on the seat at [{:.0f},{:.0f},{:.0f}], {:.0f} above",
+                                    cp.x, cp.y, cp.z, dz);
+                            }
+                            return false;
+                        }
                     }
                 }
                 if (cfg.minFireDist > 0.0f) {
@@ -662,6 +705,7 @@ namespace DynamicSitAndLean
         m.hitFormType = spot.hitFormType;
         m.hitName = spot.hitName;
         m.hitModel = spot.hitModel;
+        m.navFlags = spot.navFlags;
         m.createdMs = NowMs();
         m.lastUsedMs = m.createdMs;
         idToIndex_[m.refID] = markers_.size();

@@ -12,10 +12,34 @@ namespace DynamicSitAndLean
 {
     namespace
     {
-        constexpr float         kDirectActivateDist = 78.0f;
+        // The only distance the director works at now. Sending an actor to a
+        // marker with a travel package is off: measured in game, the package stayed
+        // current (walk.replaced was 0) but its procedure never ran, and the actor
+        // simply stood still for the whole timeout, which is worse than not being
+        // invited at all. Activating the marker from a distance did not work either
+        // - it returned true and the actor walked off about its business.
+        // Anyone further away is left to Sandbox, which seats them by itself and
+        // does it properly.
+        constexpr float         kDirectActivateDist = 150.0f;
+
+        // Travel packages and the package watchdog, kept compiled so the work and
+        // its findings are not lost, but not reachable at runtime. Deliberately not
+        // an INI key or a panel switch: turning it on makes NPCs stand still.
+        constexpr bool          kEnableWalkPackages = false;
         constexpr float         kArrivalActivateDist = 82.0f;
+        // The director's own tick, and how far an actor may move within one tick
+        // and still count as standing about. A walk covers roughly 45-75 units in
+        // half a second, an idle animation only a few.
+        constexpr float         kTickSec = 0.5f;
+        // Past this distance the line-of-sight test is not applied; see the call.
+        constexpr float         kLosExemptDist = 400.0f;
+        constexpr float         kIdleStepPerTick = 16.0f;
         constexpr float         kMaxVerticalDiff = 52.0f;
-        constexpr std::uint64_t kWalkTimeoutMs = 16000;
+        // 16 s was a flat number from when the reach was 400. At a walk an NPC
+        // covers roughly 60 units a second, so a 900-unit walk needs far longer;
+        // 45 s is the ceiling so a stuck actor still gives the marker back.
+        // How many times the engine may take our package off before we give up.
+        constexpr int kMaxReassigns = 5;
         constexpr std::uint64_t kReserveDurationMs = 18000;
         constexpr std::uint64_t kSeatConfirmTimeoutMs = 15000;
 
@@ -96,24 +120,26 @@ namespace DynamicSitAndLean
             }
         }
 
-        bool AssignWalkToMarkerPackage(RE::Actor* npc, RE::TESObjectREFR* markerRef)
+        // Returns the package that was put on the actor, so the caller can tell
+        // later whether the engine has replaced it. nullptr means it failed.
+        RE::TESPackage* AssignWalkToMarkerPackage(RE::Actor* npc, RE::TESObjectREFR* markerRef)
         {
             if (!npc || !markerRef || markerRef->IsDeleted()) {
-                return false;
+                return nullptr;
             }
             auto* pkg = RE::TESPackage::CreatePackage(RE::PACKAGE_TYPE::kTravel);
             if (!pkg) {
-                return false;
+                return nullptr;
             }
             if (!pkg->packLoc) {
                 auto* loc = RE::malloc<RE::PackageLocation>();
                 if (!loc) {
-                    return false;
+                    return nullptr;
                 }
                 std::memset(static_cast<void*>(loc), 0, sizeof(RE::PackageLocation));
                 if (!SKSE::stl::emplace_vtable(loc)) {
                     RE::free(loc);
-                    return false;
+                    return nullptr;
                 }
                 pkg->packLoc = loc;
             }
@@ -140,8 +166,11 @@ namespace DynamicSitAndLean
             // ObjectRefHandle is a plain uint32 wrapper with no refcount, so the handle
             // stored in data holds no ownership either.
             npc->PutCreatedPackage(pkg, true, true, true);
-            npc->EvaluatePackage(true, false);
-            return true;
+            // No EvaluatePackage here. PutCreatedPackage already makes this the
+            // actor's package; evaluating straight afterwards sends the engine back
+            // through the actor's schedule and it picks its own package again,
+            // which is why a directed NPC walked off and the walk then "timed out".
+            return pkg;
         }
     }
 
@@ -193,6 +222,12 @@ namespace DynamicSitAndLean
         activeDirected_.clear();
         tickTimer_ = 0.0f;
         hasPlayerPos_ = false;
+    }
+
+    IdleDirector::WalkCounters IdleDirector::GetWalkSnapshot() const
+    {
+        std::scoped_lock lk(diagMutex_);
+        return diagWalk_;
     }
 
     IdleDirector::DiagCounters IdleDirector::GetDiagSnapshot() const
@@ -304,8 +339,18 @@ namespace DynamicSitAndLean
         // - a radius meant for NPCs that decide to sit down on their own - made the
         // Invite button report "no free marker in reach" in most cases, because the
         // nearest idle NPC is rarely within 400 units of a marker.
-        const float reach = bypassChance ? std::max(cfg.directorReach, 1500.0f) : cfg.directorReach;
-        const float reachDz = bypassChance ? 120.0f : 54.0f;
+        const char* nm = npc->GetDisplayFullName();
+        const std::string npcName = (nm && *nm) ? nm : "NPC";
+        // fDirectorReach can now only narrow the search, not widen it: a marker
+        // further away than the director can act on is of no use to it.
+        const float actRange = kEnableWalkPackages ? cfg.directorReach
+                                                   : std::min(cfg.directorReach, kDirectActivateDist);
+        const float reach = bypassChance
+            ? (kEnableWalkPackages ? std::max(cfg.directorReach, 1500.0f) : actRange)
+            : actRange;
+        // With walking off, searching higher than the activation itself allows
+        // would only produce "too far" answers that hide the real ones.
+        const float reachDz = kEnableWalkPackages ? 120.0f : kMaxVerticalDiff;
         const auto candidates = MarkerManager::Get().FindFreeMarkersInReach(
             SpaceIdOfCell(cell), npcPos, reach, reachDz, 4);
         if (candidates.empty()) {
@@ -327,7 +372,21 @@ namespace DynamicSitAndLean
                             d, dz, reach, reachDz);
                     }
                 } else {
-                    *outDesc = "no free marker in reach";
+                    // The counter comparison below keys off this exact prefix, so
+                    // the words stay; what follows names the actor and the nearest
+                    // free marker, which a live test could not work out from JSON.
+                    const auto nearest = MarkerManager::Get().FindFreeMarkersInReach(
+                        SpaceIdOfCell(cell), npcPos, 1.0e6f, 1.0e6f, 1);
+                    if (nearest.empty()) {
+                        *outDesc = std::format("no free marker in reach: '{}', none in this location", npcName);
+                    } else {
+                        const float d = std::sqrt(Math::Dist2DSq(
+                            Math::ToVec3(nearest.front().pos), Math::ToVec3(npcPos)));
+                        const float dz = std::fabs(nearest.front().floorZ - npcPos.z);
+                        *outDesc = std::format(
+                            "no free marker in reach: '{}', nearest {:.0f} units, {:.0f} up/down (limits {:.0f} and {:.0f})",
+                            npcName, d, dz, reach, reachDz);
+                    }
                 }
             }
             return false;
@@ -346,7 +405,14 @@ namespace DynamicSitAndLean
             const Math::Vec3 fwd = Math::ForwardFromYaw(cand.yaw);
             const float losOffset = (cand.kind == MarkerKind::kSit) ? 36.0f : 12.0f;
             const RE::NiPoint3 to{ cand.pos.x + fwd.x * losOffset, cand.pos.y + fwd.y * losOffset, cand.floorZ + 55.0f };
-            if (SurfaceScanner::IsLineClear(world, filter, from, to)) {
+            // Beyond 400 units a clear straight line is the wrong question: a seat
+            // around a corner of a village is perfectly reachable on foot, and the
+            // walk is pathed by navmesh. Requiring sight there would undo the
+            // larger radius entirely.
+            const float candDist = std::sqrt(Math::Dist2DSq(
+                Math::ToVec3(cand.pos), Math::ToVec3(npcPos)));
+            if (candDist > kLosExemptDist ||
+                SurfaceScanner::IsLineClear(world, filter, from, to)) {
                 spot = cand;
                 markerRef = std::move(ref);
                 break;
@@ -370,8 +436,6 @@ namespace DynamicSitAndLean
             }
         }
 
-        const char* nm = npc->GetDisplayFullName();
-        const std::string npcName = (nm && *nm) ? nm : "NPC";
         const float dist2D = Math::Dist2D(Math::ToVec3(npcPos), Math::ToVec3(spot->pos));
         const float dz = std::fabs(npcPos.z - spot->floorZ);
         const auto now = NowMs();
@@ -391,17 +455,33 @@ namespace DynamicSitAndLean
                 logger::info("[Director] Invited '{}' (0x{:08X}) directly to {} 0x{:08X} (dist={:.0f})",
                     npcName, npc->GetFormID(), MarkerKindName(spot->kind), spot->refID, dist2D);
             }
+        } else if constexpr (!kEnableWalkPackages) {
+            // Too far to seat anyone, and walking them there does not work. Say so
+            // plainly instead of starting something that ends in a timeout.
+            if (outDesc) {
+                *outDesc = std::format(
+                    "too far to invite: '{}' is {:.0f} units away, {:.0f} up/down (limits {:.0f} and {:.0f})",
+                    npcName, dist2D, dz, kDirectActivateDist, kMaxVerticalDiff);
+            }
+            return false;
         } else {
-            if (!MarkerManager::Get().ReserveMarker(spot->refID, npc->GetHandle(), npc->GetFormID(), npcName, kReserveDurationMs)) {
+            const std::uint64_t walkMs = WalkTimeoutForDistance(dist2D);
+            if (!MarkerManager::Get().ReserveMarker(spot->refID, npc->GetHandle(), npc->GetFormID(), npcName, walkMs + 4000)) {
                 if (outDesc) *outDesc = "marker already reserved";
                 return false;
             }
-            if (!AssignWalkToMarkerPackage(npc, markerRef.get())) {
+            auto* walkPkg = AssignWalkToMarkerPackage(npc, markerRef.get());
+            if (!walkPkg) {
                 MarkerManager::Get().ReleaseReservation(spot->refID, npc->GetFormID());
                 if (outDesc) *outDesc = "CreatePackage(kTravel) failed";
                 return false;
             }
-            activeDirected_.push_back({ npc->GetHandle(), npc->GetFormID(), spot->refID, spot->pos, spot->floorZ, Phase::kWalking, now });
+            ActiveDirected adNew{ npc->GetHandle(), npc->GetFormID(), spot->refID, spot->pos, spot->floorZ, Phase::kWalking, now };
+            adNew.packageID = walkPkg->GetFormID();
+            adNew.nextPkgCheckMs = now + 1000;
+            adNew.timeoutMs = walkMs;
+            activeDirected_.push_back(adNew);
+            ++diagWalk_.assigned;
             if (outDesc) {
                 *outDesc = std::format("Guiding '{}' to {} (0x{:08X}, {:.0f}u)", npcName, MarkerKindName(spot->kind), spot->refID, dist2D);
             }
@@ -447,8 +527,8 @@ namespace DynamicSitAndLean
         const float dz = std::fabs(npcPos.z - markerPos.z);
         const auto now = NowMs();
 
-        // Already there: activate the furniture directly. Otherwise reserve it and
-        // walk, the same two paths the director itself uses.
+        // Close enough: activate the furniture directly. Further away there is
+        // nothing honest to do - see kDirectActivateDist for what was tried.
         if (dist2D <= kDirectActivateDist && dz <= kMaxVerticalDiff) {
             if (!markerRef->ActivateRef(npc, 0, nullptr, 0, false)) {
                 outMessage = "ActivateRef returned false";
@@ -458,19 +538,30 @@ namespace DynamicSitAndLean
             activeDirected_.push_back(
                 { npc->GetHandle(), npcFormID, markerRefID, markerPos, markerPos.z, Phase::kSeated, now });
             outMessage = std::format("seated '{}' on 0x{:08X}", npcName, markerRefID);
+        } else if constexpr (!kEnableWalkPackages) {
+            outMessage = std::format(
+                "too far: '{}' is {:.0f} units from the marker, {:.0f} up/down (limits {:.0f} and {:.0f})",
+                npcName, dist2D, dz, kDirectActivateDist, kMaxVerticalDiff);
+            return false;
         } else {
             if (!MarkerManager::Get().ReserveMarker(
-                    markerRefID, npc->GetHandle(), npcFormID, npcName, kReserveDurationMs)) {
+                    markerRefID, npc->GetHandle(), npcFormID, npcName,
+                    WalkTimeoutForDistance(dist2D) + 4000)) {
                 outMessage = std::format("marker 0x{:08X} is already taken", markerRefID);
                 return false;
             }
-            if (!AssignWalkToMarkerPackage(npc, markerRef.get())) {
+            auto* walkPkg = AssignWalkToMarkerPackage(npc, markerRef.get());
+            if (!walkPkg) {
                 MarkerManager::Get().ReleaseReservation(markerRefID, npcFormID);
                 outMessage = "CreatePackage(kTravel) failed";
                 return false;
             }
-            activeDirected_.push_back(
-                { npc->GetHandle(), npcFormID, markerRefID, markerPos, markerPos.z, Phase::kWalking, now });
+            ActiveDirected adNew{ npc->GetHandle(), npcFormID, markerRefID, markerPos, markerPos.z, Phase::kWalking, now };
+            adNew.packageID = walkPkg->GetFormID();
+            adNew.nextPkgCheckMs = now + 1000;
+            adNew.timeoutMs = WalkTimeoutForDistance(dist2D);
+            activeDirected_.push_back(adNew);
+            ++diagWalk_.assigned;
             outMessage = std::format("sent '{}' walking to 0x{:08X} ({:.0f}u)", npcName, markerRefID, dist2D);
         }
 
@@ -547,7 +638,7 @@ namespace DynamicSitAndLean
         if (tickTimer_ > 0.0f) {
             return;
         }
-        tickTimer_ = 0.5f;
+        tickTimer_ = kTickSec;
 
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* pl = RE::ProcessLists::GetSingleton();
@@ -585,11 +676,50 @@ namespace DynamicSitAndLean
                     RE::MenuTopicManager::GetSingleton()->IsCurrentSpeaker(npc->GetHandle()));
 
             if (ad.phase == Phase::kWalking) {
-                if (interrupted || (now - ad.startedMs) > kWalkTimeoutMs) {
+                // Has the engine put its own package back? PutCreatedPackage makes
+                // ours current, but the schedule can still displace it at the next
+                // evaluation, and then the actor simply walks off.
+                if (!interrupted && now >= ad.nextPkgCheckMs) {
+                    ad.nextPkgCheckMs = now + 1000;
+                    const auto* cur = npc->GetCurrentPackage();
+                    const RE::FormID curID = cur ? cur->GetFormID() : 0;
+                    if (curID != ad.packageID) {
+                        ++diagWalk_.replaced;
+                        if (cur) {
+                            const char* edid = cur->GetFormEditorID();
+                            diagWalk_.lastReplacedBy = std::format(
+                                "0x{:08X}({})", curID, (edid && *edid) ? edid : "?");
+                        } else {
+                            diagWalk_.lastReplacedBy = "none";
+                        }
+                        if (ad.reassigns >= kMaxReassigns) {
+                            ++diagWalk_.gaveUp;
+                            MarkerManager::Get().ReleaseReservation(ad.markerID, ad.npcFormID);
+                            if (cfg.debugLog) {
+                                logger::info("[Director] Gave up on 0x{:08X}: package replaced {} times by {}",
+                                    ad.npcFormID, ad.reassigns, diagWalk_.lastReplacedBy);
+                            }
+                            return true;
+                        }
+                        if (auto markerRef = MarkerManager::Get().ResolveMarkerRef(ad.markerID);
+                            MarkerManager::IsMarkerRefReady(markerRef.get())) {
+                            if (auto* again = AssignWalkToMarkerPackage(npc, markerRef.get())) {
+                                ad.packageID = again->GetFormID();
+                                ++ad.reassigns;
+                                ++diagWalk_.reassigned;
+                            }
+                        }
+                    }
+                }
+                if (interrupted || (now - ad.startedMs) > ad.timeoutMs) {
                     MarkerManager::Get().ReleaseReservation(ad.markerID, ad.npcFormID);
                     npc->EvaluatePackage(true, true);
+                    ++diagWalk_.timedOut;
                     if (cfg.debugLog) {
-                        logger::info("[Director] Walk cancelled/timeout for 0x{:08X} -> 0x{:08X}", ad.npcFormID, ad.markerID);
+                        logger::info(
+                            "[Director] Walk cancelled/timeout for 0x{:08X} -> 0x{:08X} (limit {} ms, reassigns {}, last replaced by {})",
+                            ad.npcFormID, ad.markerID, ad.timeoutMs, ad.reassigns,
+                            diagWalk_.lastReplacedBy.empty() ? "nothing" : diagWalk_.lastReplacedBy);
                     }
                     return true;
                 }
@@ -597,6 +727,7 @@ namespace DynamicSitAndLean
                 // If native Sandbox already claimed the marker on arrival, transition cleanly.
                 if (auto furn = npc->GetOccupiedFurniture().get(); furn && furn->GetFormID() == ad.markerID) {
                     MarkerManager::Get().ReleaseReservation(ad.markerID, ad.npcFormID);
+                    ++diagWalk_.arrived;
                     ad.phase = Phase::kSeated;
                     ad.startedMs = now;
                     return false;
@@ -622,6 +753,7 @@ namespace DynamicSitAndLean
                     MarkerManager::Get().ReleaseReservation(ad.markerID, ad.npcFormID);
                     if (ok) {
                         MarkerManager::Get().MarkUsed(ad.markerID);
+                        ++diagWalk_.arrived;
                         ad.phase = Phase::kSeated;
                         ad.startedMs = now;
                         return false;
@@ -656,7 +788,7 @@ namespace DynamicSitAndLean
         }
 
         // Update idle tracks and invite eligible NPCs up to maxDirectedNPCs.
-        diag_.elapsedSec += 0.5f;
+        diag_.elapsedSec += kTickSec;
         std::unordered_set<RE::FormID> seen;
         for (auto& h : pl->highActorHandles) {
             auto npcPtr = h.get();
@@ -688,15 +820,16 @@ namespace DynamicSitAndLean
             auto& tr = tracks_[nid];
             const auto pos = npc->GetPosition();
             if (!tr.initialized) {
-                tr.lastPos = pos;
                 tr.idleSec = 0.0f;
                 tr.initialized = true;
-            } else if (Math::Dist2D(Math::ToVec3(pos), Math::ToVec3(tr.lastPos)) < 12.0f) {
-                tr.idleSec += 0.5f;
             } else {
-                tr.lastPos = pos;
-                tr.idleSec = 0.0f;
+                // The step since the previous tick, not the distance from a fixed
+                // anchor: see AccumulateIdle for what the anchor version did.
+                const float step = Math::Dist2D(Math::ToVec3(pos), Math::ToVec3(tr.lastPos));
+                tr.idleSec = AccumulateIdle(tr.idleSec, step, kTickSec, kIdleStepPerTick);
             }
+            tr.lastPos = pos;
+            diag_.maxIdleSec = std::max(diag_.maxIdleSec, tr.idleSec);
 
             diagSeen_.insert(nid);
 
@@ -719,8 +852,12 @@ namespace DynamicSitAndLean
             if (directed) {
                 if (desc.starts_with("Guiding")) ++diag_.guided;
                 else ++diag_.invited;
-            } else if (desc == "no free marker in reach") {
+            } else if (desc.starts_with("no free marker in reach")) {
                 ++diag_.noMarker;
+                if (diag_.sampleFails.size() < 4 &&
+                    std::ranges::find(diag_.sampleFails, desc) == diag_.sampleFails.end()) {
+                    diag_.sampleFails.push_back(desc);
+                }
             } else if (desc == "no line of sight to marker") {
                 ++diag_.noLos;
             } else if (desc == "chance skip") {
