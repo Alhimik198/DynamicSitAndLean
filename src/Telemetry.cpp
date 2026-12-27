@@ -274,7 +274,8 @@ namespace DynamicSitAndLean
                 { "refId", m.hitRefID },
                 { "baseId", m.hitBaseID },
                 { "formType", m.hitFormType },
-                { "name", m.hitName }
+                { "name", m.hitName },
+                { "model", m.hitModel }
             };
             // Not measured: reporting a number here would mean firing extra rays,
             // which would change what the scan costs. Left explicit rather than faked.
@@ -325,6 +326,10 @@ namespace DynamicSitAndLean
         caps["activeInCell"] = inThisCell;
         caps["atGlobalCap"] = static_cast<int>(markers.size()) >= cfg.maxActiveMarkers;
         caps["atCellCap"] = inThisCell >= cfg.maxMarkersPerCell;
+        // Markers belonging to cells other than the player's. After a fast travel
+        // these linger until the despawn radius evicts them, which is why a reader
+        // can see a list that looks like the previous location.
+        caps["markersInOtherCells"] = static_cast<int>(markers.size()) - inThisCell;
         root["caps"] = std::move(caps);
 
         // --- Director --------------------------------------------------------

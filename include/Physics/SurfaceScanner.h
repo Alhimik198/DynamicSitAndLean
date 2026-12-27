@@ -27,6 +27,8 @@ namespace DynamicSitAndLean
         kSpacing,
         kVanilla,
         kDoor,
+        kFire,
+        kBulky,
         kNoNavMesh,
         kNavMeshBlocked,
         kFiltered,
@@ -50,6 +52,7 @@ namespace DynamicSitAndLean
         RE::FormID   hitBaseID{ 0 };
         std::uint8_t hitFormType{ 0 };
         std::string  hitName;
+        std::string  hitModel;
     };
 
     struct RejectedProbe

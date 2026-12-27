@@ -30,6 +30,7 @@ namespace DynamicSitAndLean
         RE::FormID          hitBaseID{ 0 };
         std::uint8_t        hitFormType{ 0 };
         std::string         hitName;
+        std::string         hitModel;
         std::uint64_t       createdMs{ 0 };
         std::uint64_t       lastUsedMs{ 0 };
         RE::ObjectRefHandle occupiedBy{};
@@ -174,6 +175,7 @@ namespace DynamicSitAndLean
         {
             std::vector<RE::NiPoint3> vanillaMarkers;
             std::vector<RE::NiPoint3> doors;
+            std::vector<RE::NiPoint3> fires;
             bool                      refsScanned{ false };
             bool                      anchorsQueued{ false };
         };

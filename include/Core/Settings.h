@@ -70,6 +70,10 @@ namespace DynamicSitAndLean
         float        minMarkerSpacing{ 95.0f };
         float        minVanillaMarkerDist{ 85.0f };
         float        minDoorDist{ 115.0f };
+        // Keep-away radius from burning things. The hazard test used to look only
+        // at the object the validating ray hit, so a bench next to a lit brazier
+        // passed: the brazier is a different reference and nothing measured it.
+        float        minFireDist{ 140.0f };
         bool         requireNavMesh{ true };
         float        maxNavMeshDist{ 64.0f };
         bool         allowInteriors{ true };
@@ -120,6 +124,20 @@ namespace DynamicSitAndLean
     SettingsData ParseIniText(std::string_view text, const SettingsData& base = {});
     std::string  SerializeIniText(const SettingsData& d);
     bool         IsBlacklistedName(std::string_view text) noexcept;
+
+    // A burning thing one should not sit beside. Narrower than IsBlacklistedName
+    // on purpose: that list also holds furniture words ("chair", "bench") and
+    // small lights, which must not create a 140-unit exclusion zone each.
+    bool         IsFireHazardName(std::string_view text) noexcept;
+
+    // Bulky objects that are never a railing: barrels, crates, chests, dressers.
+    // A rail is a long narrow top edge; these only look like one to a ray that
+    // hits their side and finds empty space behind them.
+    bool         IsBulkyObjectName(std::string_view text) noexcept;
+
+    // Form types that must never become a RAIL lean surface. Takes the raw
+    // RE::FormType value so it stays unit-testable without Skyrim headers.
+    bool         IsRailUnsuitableFormType(std::uint8_t formType) noexcept;
     PackageClass ClassifyPackageTemplate(std::uint32_t templateFormID, std::string_view templateEditorID) noexcept;
     std::optional<std::uint32_t> ParseDirectInputKeySpec(std::string_view spec) noexcept;
     std::string                  FormatDirectInputKeyCode(std::uint32_t code);

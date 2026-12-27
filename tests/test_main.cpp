@@ -429,6 +429,88 @@ namespace
         Check(!ParsePresetFileJson("{bad json", "x", parsed, &err), "ParsePresetFileJson rejects malformed JSON");
     }
 
+    // Reported from a live session: SIT markers right beside a lit brazier in
+    // Whiterun, and RAIL markers on a chest of drawers and on a barrel.
+    void TestFireHazardNames()
+    {
+        using DynamicSitAndLean::IsBlacklistedName;
+        using DynamicSitAndLean::IsFireHazardName;
+
+        Check(IsFireHazardName("WRBrazierFirePit01"), "brazier/firepit must count as fire");
+        Check(IsFireHazardName("CampFire01"), "campfire must count as fire");
+        Check(IsFireHazardName("SmelterStatic"), "smelter must count as fire");
+        Check(IsFireHazardName("Meshes\\Clutter\\Forge\\Forge01.nif"), "model path is checked too");
+        Check(IsFireHazardName("HearthFire"), "hearth must count as fire");
+        Check(IsFireHazardName("FXFireFlame"), "bare flame must count as fire");
+
+        // Deliberately NOT fire: these would each carve out a 140-unit hole, and
+        // a tavern is full of them.
+        Check(!IsFireHazardName("CandleLantern01"), "a candle must not create an exclusion zone");
+        Check(!IsFireHazardName("ChandelierCommon"), "a chandelier is overhead, not a hazard");
+        Check(!IsFireHazardName("Torch01"), "a wall torch must not create an exclusion zone");
+        Check(!IsFireHazardName("WoodenBench01"), "furniture is not fire");
+        Check(!IsFireHazardName(""), "empty name is not fire");
+
+        // The wide blacklist still covers what it used to; the fire list is a
+        // strict subset in spirit, not a replacement.
+        Check(IsBlacklistedName("CandleLantern01"), "candles stay on the hit blacklist");
+        Check(IsBlacklistedName("WoodenBench01"), "benches stay on the hit blacklist");
+    }
+
+    void TestRailSurfaceExclusions()
+    {
+        using DynamicSitAndLean::IsBulkyObjectName;
+        using DynamicSitAndLean::IsRailUnsuitableFormType;
+
+        constexpr std::uint8_t kContainer = 28;
+        constexpr std::uint8_t kMovableStatic = 34;
+        constexpr std::uint8_t kStatic = 32;
+        Check(IsRailUnsuitableFormType(kContainer), "a container must never be a rail");
+        Check(!IsRailUnsuitableFormType(kStatic), "statics may still be rails");
+        Check(!IsRailUnsuitableFormType(kMovableStatic), "movable statics may still be rails");
+
+        // The two objects the live session actually found markers on.
+        Check(IsBulkyObjectName("Dresser"), "a dresser is not a rail");
+        Check(IsBulkyObjectName("Barrel01"), "a barrel is not a rail");
+        Check(IsBulkyObjectName("Meshes\\Clutter\\Barrel02.nif"), "barrel model path is caught");
+        Check(IsBulkyObjectName("WRCrate01"), "a crate is not a rail");
+        Check(IsBulkyObjectName("ChestSmall"), "a chest is not a rail");
+
+        // Must stay usable: the bar counter and ordinary railings were reported
+        // as correct, so nothing in the list may match them.
+        Check(!IsBulkyObjectName("WRFence01"), "a fence is still a rail");
+        Check(!IsBulkyObjectName("RailingWood01"), "a railing is still a rail");
+        Check(!IsBulkyObjectName("WRBarCounter"), "the bar counter is still a rail");
+        Check(!IsBulkyObjectName("BalconyRail"), "a balcony rail is still a rail");
+        Check(!IsBulkyObjectName(""), "empty name is not bulky");
+    }
+
+    void TestFireDistanceSetting()
+    {
+        using DynamicSitAndLean::ParseIniText;
+        using DynamicSitAndLean::ScanParamsDiffer;
+        using DynamicSitAndLean::SerializeIniText;
+        using DynamicSitAndLean::SettingsData;
+
+        const SettingsData def{};
+        Check(Near(def.minFireDist, 140.0f), "default fMinFireDist should be 140.0");
+
+        // Must force a rescan: a spot that was legal under a smaller radius has to
+        // be re-probed, or the bad markers simply stay.
+        SettingsData a{};
+        SettingsData b = a;
+        b.minFireDist = 200.0f;
+        Check(ScanParamsDiffer(a, b), "changing fMinFireDist must trigger a rescan");
+
+        const auto parsed = ParseIniText("[Filters]\nfMinFireDist = 999\n");
+        Check(Near(parsed.minFireDist, 400.0f), "fMinFireDist must clamp to 400");
+
+        SettingsData rt{};
+        rt.minFireDist = 175.0f;
+        const auto back = ParseIniText(SerializeIniText(rt));
+        Check(Near(back.minFireDist, 175.0f), "fMinFireDist round-trip");
+    }
+
     void TestSettingsVersionAndScanDirty()
     {
         using namespace DynamicSitAndLean;
@@ -472,6 +554,9 @@ int main()
     TestEditorSettingsAndHotkeys();
     TestPresetDataJsonRoundTrip();
     TestSettingsVersionAndScanDirty();
+    TestFireHazardNames();
+    TestRailSurfaceExclusions();
+    TestFireDistanceSetting();
     if (g_failures > 0) {
         std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
         return 1;

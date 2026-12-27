@@ -117,6 +117,7 @@ namespace DynamicSitAndLean
         d.minMarkerSpacing = std::clamp(d.minMarkerSpacing, 40.0f, 300.0f);
         d.minVanillaMarkerDist = std::clamp(d.minVanillaMarkerDist, 0.0f, 300.0f);
         d.minDoorDist = std::clamp(d.minDoorDist, 0.0f, 300.0f);
+        d.minFireDist = std::clamp(d.minFireDist, 0.0f, 400.0f);
         d.maxNavMeshDist = std::clamp(d.maxNavMeshDist, 16.0f, 200.0f);
 
         d.directorMode = (d.directorMode == DirectorMode::kNativeSandboxOnly)
@@ -216,6 +217,7 @@ namespace DynamicSitAndLean
                 if (key == "fminmarkerspacing") d.minMarkerSpacing = ParseFloat(val, d.minMarkerSpacing);
                 else if (key == "fminvanillamarkerdist") d.minVanillaMarkerDist = ParseFloat(val, d.minVanillaMarkerDist);
                 else if (key == "fmindoorDist" || key == "fmindoordist") d.minDoorDist = ParseFloat(val, d.minDoorDist);
+                else if (key == "fminfiredist") d.minFireDist = ParseFloat(val, d.minFireDist);
                 else if (key == "brequirenavmesh") d.requireNavMesh = ParseBool(val, d.requireNavMesh);
                 else if (key == "fmaxnavmeshdist") d.maxNavMeshDist = ParseFloat(val, d.maxNavMeshDist);
                 else if (key == "ballowinteriors") d.allowInteriors = ParseBool(val, d.allowInteriors);
@@ -296,6 +298,7 @@ namespace DynamicSitAndLean
             "fMinMarkerSpacing = {:.1f}\n"
             "fMinVanillaMarkerDist = {:.1f}\n"
             "fMinDoorDist = {:.1f}\n"
+            "fMinFireDist = {:.1f}\n"
             "bRequireNavMesh = {}\n"
             "fMaxNavMeshDist = {:.1f}\n"
             "bAllowInteriors = {}\n"
@@ -361,6 +364,7 @@ namespace DynamicSitAndLean
             d.minMarkerSpacing,
             d.minVanillaMarkerDist,
             d.minDoorDist,
+            d.minFireDist,
             d.requireNavMesh ? 1 : 0,
             d.maxNavMeshDist,
             d.allowInteriors ? 1 : 0,
@@ -440,6 +444,59 @@ namespace DynamicSitAndLean
             }
         }
         return false;
+    }
+
+    bool IsFireHazardName(std::string_view text) noexcept
+    {
+        if (text.empty()) {
+            return false;
+        }
+        // Only things that actually burn and are big enough to matter at a
+        // distance. Candles, torches and chandeliers are left out: they are small
+        // or overhead, and excluding every seat within 140 units of one would
+        // empty most taverns.
+        static constexpr std::array<std::string_view, 14> kFire{
+            "firepit", "campfire", "bonfire", "brazier", "forge",
+            "smelter", "hearth", "fireplace", "burningbarrel", "coals",
+            "embers", "lava", "firebowl", "firebarrel"
+        };
+        for (const auto token : kFire) {
+            if (ContainsAsciiCI(text, token)) {
+                return true;
+            }
+        }
+        // Bare "fire" and "flame" last, so the longer, more specific tokens above
+        // are what a reader sees first. "firewood" matches too; a woodpile is
+        // harmless, but excluding it costs one seat and risks nothing.
+        return ContainsAsciiCI(text, "fire") || ContainsAsciiCI(text, "flame");
+    }
+
+    bool IsBulkyObjectName(std::string_view text) noexcept
+    {
+        if (text.empty()) {
+            return false;
+        }
+        static constexpr std::array<std::string_view, 16> kBulky{
+            "barrel", "crate", "chest", "strongbox", "sack",
+            "basket", "urn", "pot", "cupboard", "dresser",
+            "wardrobe", "drawer", "coffin", "sarcophagus", "bucket",
+            "knapsack"
+        };
+        for (const auto token : kBulky) {
+            if (ContainsAsciiCI(text, token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool IsRailUnsuitableFormType(std::uint8_t formType) noexcept
+    {
+        // 28 = Container. A chest of drawers has a flat top at rail height and
+        // empty air behind it, which is exactly what the rail probes look for,
+        // so it has to be excluded by what it is rather than by its shape.
+        constexpr std::uint8_t kContainer = 28;
+        return formType == kContainer;
     }
 
     PackageClass ClassifyPackageTemplate(std::uint32_t templateFormID, std::string_view templateEditorID) noexcept
@@ -656,6 +713,7 @@ namespace DynamicSitAndLean
                a.minMarkerSpacing != b.minMarkerSpacing ||
                a.minVanillaMarkerDist != b.minVanillaMarkerDist ||
                a.minDoorDist != b.minDoorDist ||
+               a.minFireDist != b.minFireDist ||
                a.requireNavMesh != b.requireNavMesh ||
                a.maxNavMeshDist != b.maxNavMeshDist ||
                a.allowInteriors != b.allowInteriors ||

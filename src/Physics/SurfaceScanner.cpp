@@ -53,6 +53,35 @@ namespace DynamicSitAndLean
 
         // Records which object a validated spot sits on. Telemetry only: nothing
         // in the placement rules reads these fields.
+        // Same three sources IsRefHazardOrFurniture consults: editor ID, display
+        // name, model path. formType 34 (MovableStatic) often has no name at all,
+        // which is why the model path has to be checked too.
+        bool IsBulkyOrContainerRef(RE::TESObjectREFR* ref) noexcept
+        {
+            if (!ref) {
+                return false;
+            }
+            auto* base = ref->GetBaseObject();
+            if (!base) {
+                return false;
+            }
+            if (IsRailUnsuitableFormType(static_cast<std::uint8_t>(base->GetFormType()))) {
+                return true;
+            }
+            if (const char* edid = base->GetFormEditorID(); edid && *edid && IsBulkyObjectName(edid)) {
+                return true;
+            }
+            if (const char* name = base->GetName(); name && *name && IsBulkyObjectName(name)) {
+                return true;
+            }
+            if (const auto* model = skyrim_cast<RE::TESModel*>(base)) {
+                if (const char* path = model->GetModel(); path && *path && IsBulkyObjectName(path)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void FillHitInfo(CandidateSpot& spot, RE::TESObjectREFR* ref) noexcept
         {
             if (!ref) {
@@ -70,6 +99,13 @@ namespace DynamicSitAndLean
             if (spot.hitName.empty()) {
                 const char* nm = ref->GetDisplayFullName();
                 spot.hitName = (nm && *nm) ? nm : "";
+            }
+            if (auto* base = ref->GetBaseObject()) {
+                if (const auto* model = skyrim_cast<RE::TESModel*>(base)) {
+                    if (const char* path = model->GetModel(); path && *path) {
+                        spot.hitModel = path;
+                    }
+                }
             }
         }
 
@@ -97,6 +133,8 @@ namespace DynamicSitAndLean
             case RejectReason::kSpacing: return "spacing";
             case RejectReason::kVanilla: return "vanilla";
             case RejectReason::kDoor: return "door";
+            case RejectReason::kFire: return "fire";
+            case RejectReason::kBulky: return "bulky_not_rail";
             case RejectReason::kNoNavMesh: return "no_navmesh";
             case RejectReason::kNavMeshBlocked: return "navmesh_blocked";
             case RejectReason::kFiltered:
@@ -113,6 +151,7 @@ namespace DynamicSitAndLean
             if (sv == "spacing") return RejectReason::kSpacing;
             if (sv == "vanilla") return RejectReason::kVanilla;
             if (sv == "door") return RejectReason::kDoor;
+            if (sv == "fire") return RejectReason::kFire;
             return RejectReason::kFiltered;
         }
 
@@ -887,6 +926,13 @@ namespace DynamicSitAndLean
         }
         if (IsRefHazardOrFurniture(railHit.ref)) {
             RecordReject(MarkerKind::kRailLean, railHit.point, railHit.normal, RejectReason::kHazard, cfg);
+            return false;
+        }
+        // A rail is a long narrow top edge with empty space behind it. A barrel or
+        // a chest of drawers satisfies every probe below - flat top at the right
+        // height, air behind - so it has to be ruled out by what it is.
+        if (IsBulkyOrContainerRef(railHit.ref)) {
+            RecordReject(MarkerKind::kRailLean, railHit.point, railHit.normal, RejectReason::kBulky, cfg);
             return false;
         }
 

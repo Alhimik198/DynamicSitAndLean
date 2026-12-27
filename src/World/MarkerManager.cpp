@@ -16,6 +16,31 @@ namespace DynamicSitAndLean
                     .count());
         }
 
+        // Something burning that a seat must keep its distance from. The old
+        // hazard test only looked at the object a validating ray hit, so a brazier
+        // standing beside a stone ledge was never measured at all.
+        bool IsFireRef(RE::TESBoundObject* base, RE::FormType ft) noexcept
+        {
+            if (!base) {
+                return false;
+            }
+            if (ft == RE::FormType::Hazard) {
+                return true;
+            }
+            if (const char* edid = base->GetFormEditorID(); edid && *edid && IsFireHazardName(edid)) {
+                return true;
+            }
+            if (const char* name = base->GetName(); name && *name && IsFireHazardName(name)) {
+                return true;
+            }
+            if (const auto* model = skyrim_cast<RE::TESModel*>(base)) {
+                if (const char* path = model->GetModel(); path && *path && IsFireHazardName(path)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         bool IsMarkerBusy(const ActiveMarker& m, std::uint64_t nowMs) noexcept
         {
             return static_cast<bool>(m.occupiedBy) ||
@@ -168,7 +193,12 @@ namespace DynamicSitAndLean
             const auto ft = base->GetFormType();
             const RE::NiPoint3 pos = ref->GetPosition();
 
-            if (needRefs && (ft == RE::FormType::Furniture || ft == RE::FormType::IdleMarker)) {
+            if (needRefs && IsFireRef(base, ft)) {
+                // Checked before the furniture branch: a brazier is an Activator
+                // or Static, so it would otherwise fall through to the anchor
+                // branch and never be recorded as something to stay away from.
+                cache.fires.push_back(pos);
+            } else if (needRefs && (ft == RE::FormType::Furniture || ft == RE::FormType::IdleMarker)) {
                 cache.vanillaMarkers.push_back(pos);
             } else if (needRefs && ft == RE::FormType::Door) {
                 cache.doors.push_back(pos);
@@ -451,7 +481,7 @@ namespace DynamicSitAndLean
             }
         }
 
-        const float queryRadius = std::max(cfg.minVanillaMarkerDist, cfg.minDoorDist);
+        const float queryRadius = std::max({ cfg.minVanillaMarkerDist, cfg.minDoorDist, cfg.minFireDist });
         if (queryRadius > 0.0f) {
             const float vanSq = cfg.minVanillaMarkerDist * cfg.minVanillaMarkerDist;
             const float doorSq = cfg.minDoorDist * cfg.minDoorDist;
@@ -467,6 +497,18 @@ namespace DynamicSitAndLean
                         if (Math::Dist2DSq(Math::ToVec3(vp), Math::ToVec3(markerPos)) < vanSq &&
                             std::fabs(vp.z - markerPos.z) < 90.0f) {
                             outReason = "vanilla";
+                            return false;
+                        }
+                    }
+                }
+                if (cfg.minFireDist > 0.0f) {
+                    const float fireSq = cfg.minFireDist * cfg.minFireDist;
+                    for (const auto& fp : cit->second.fires) {
+                        // Generous vertically: a brazier bowl sits well above the
+                        // floor the seat is measured from.
+                        if (Math::Dist2DSq(Math::ToVec3(fp), Math::ToVec3(markerPos)) < fireSq &&
+                            std::fabs(fp.z - markerPos.z) < 160.0f) {
+                            outReason = "fire";
                             return false;
                         }
                     }
@@ -547,6 +589,7 @@ namespace DynamicSitAndLean
         m.hitBaseID = spot.hitBaseID;
         m.hitFormType = spot.hitFormType;
         m.hitName = spot.hitName;
+        m.hitModel = spot.hitModel;
         m.createdMs = NowMs();
         m.lastUsedMs = m.createdMs;
         idToIndex_[m.refID] = markers_.size();
