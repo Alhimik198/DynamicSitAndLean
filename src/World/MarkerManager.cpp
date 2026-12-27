@@ -478,40 +478,84 @@ namespace DynamicSitAndLean
         spatialGen_ = generation_;
     }
 
+    namespace
+    {
+        bool HasAnyCollision(RE::NiAVObject* obj, int depth = 0) noexcept
+        {
+            if (!obj || depth > 6) {
+                return false;
+            }
+            if (obj->GetCollisionObject() != nullptr) {
+                return true;
+            }
+            if (auto* node = obj->AsNode()) {
+                for (auto& child : node->GetChildren()) {
+                    if (child && HasAnyCollision(child.get(), depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool IsFireRefText(RE::TESObjectREFR* ref, RE::TESBoundObject* base) noexcept
+        {
+            if (ref) {
+                if (const char* onm = ref->GetDisplayFullName(); onm && *onm && IsFireHazardName(onm)) {
+                    return true;
+                }
+            }
+            if (base) {
+                if (const char* eid = base->GetFormEditorID(); eid && *eid && IsFireHazardName(eid)) {
+                    return true;
+                }
+                if (const auto* mod = skyrim_cast<RE::TESModel*>(base)) {
+                    if (const char* mp = mod->GetModel(); mp && *mp && IsFireHazardName(mp)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
     bool MarkerManager::AppendObstacle(
         RE::TESObjectREFR* ref, RE::TESBoundObject* base, std::uint8_t formType, CellCache& cache)
     {
+        if (!ref || !base) {
+            return false;
+        }
+        const auto& bd = base->boundData;
+        const float sc = std::clamp(ref->GetScale(), 0.05f, 10.0f);
+        const float extX = static_cast<float>(bd.boundMax.x - bd.boundMin.x) * sc;
+        const float extY = static_cast<float>(bd.boundMax.y - bd.boundMin.y) * sc;
+        const float extZ = static_cast<float>(bd.boundMax.z - bd.boundMin.z) * sc;
         // STAT (34) is normally the building itself, so it is not on the list. A mod
         // can place small props as statics, though, and in Solitude a dozen shields
         // and weapons around a crate were invisible to this test. Small ones count;
         // the size rule keeps walls, floors and trims out, and the floor cut-off in
         // the clearance test keeps flagstones out.
-        const bool smallStatic = (formType == 34) && [&] {
-            const auto& b2 = base->boundData;
-            const float sc2 = std::clamp(ref->GetScale(), 0.05f, 10.0f);
-            return IsSmallStatic(
-                static_cast<float>(b2.boundMax.x - b2.boundMin.x) * sc2,
-                static_cast<float>(b2.boundMax.y - b2.boundMin.y) * sc2,
-                static_cast<float>(b2.boundMax.z - b2.boundMin.z) * sc2);
-        }();
-        if (!ref || !base || (!IsBodyBlockingFormType(formType) && !smallStatic)) {
+        const bool smallStatic = (formType == 34) && IsSmallStatic(extX, extY, extZ);
+        // Small flora (TREE 38) inside planters and beds: keep seats out of bushes
+        // and flowers without treating full-sized trees as clutter.
+        const bool smallFlora = (formType == 38) && IsSmallFloraObstacle(extX, extY, extZ);
+        if (!IsBodyBlockingFormType(formType) && !smallStatic && !smallFlora) {
             return false;
         }
         // A light source with no body: Lux fills interiors with these, and they were
         // blocking wall leans from a metre above the floor. A light is an obstacle
         // only when it is a lamp you could knock over, which means loaded 3D with a
-        // collision object. No 3D means nothing to bump into either way.
-        if (formType == 31) {
+        // collision object. Same for MSTT ambient dust beams (FXAmbBeamDust01.nif)
+        // and non-colliding small static drapes (unless it is a fire).
+        if (formType == 31 || ((formType == 36 || smallStatic) && !IsFireRefText(ref, base))) {
             auto* node = ref->Get3D();
-            if (!node || !node->GetCollisionObject()) {
+            if (!node || !HasAnyCollision(node)) {
                 return false;
             }
         }
-        const auto& bd = base->boundData;
-        const float sc = std::clamp(ref->GetScale(), 0.05f, 10.0f);
-        const float hx = static_cast<float>(bd.boundMax.x - bd.boundMin.x) * 0.5f * sc;
-        const float hy = static_cast<float>(bd.boundMax.y - bd.boundMin.y) * 0.5f * sc;
-        const float hz = static_cast<float>(bd.boundMax.z - bd.boundMin.z) * 0.5f * sc;
+        const float hx = extX * 0.5f;
+        const float hy = extY * 0.5f;
+        const float hz = extZ * 0.5f;
         // A box this large is a building, a rock face or a room-sized activator.
         // Those belong to the hazard and navmesh tests; treating one as an object on
         // a surface would empty whole rooms.
@@ -626,6 +670,12 @@ namespace DynamicSitAndLean
                     ob.halfX, ob.halfY, ob.halfZ, ob.yaw, local);
                 for (const auto& v : volumes) {
                     if (!Clearance::Overlaps(v, local)) {
+                        continue;
+                    }
+                    // Verify the cached blocker is still enabled and present right now,
+                    // so disabling or removing an object frees the marker immediately.
+                    if (auto* live = RE::TESForm::LookupByID<RE::TESObjectREFR>(ob.refID);
+                        !live || live->IsDeleted() || live->IsDisabled()) {
                         continue;
                     }
                     if (outBlocker) {

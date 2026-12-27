@@ -997,6 +997,12 @@ namespace DynamicSitAndLean
             RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, RejectReason::kHazard, cfg, DescribeRef(wallHit.ref).c_str());
             return false;
         }
+        if (auto* wallBase = wallHit.ref ? wallHit.ref->GetBaseObject() : nullptr) {
+            if (IsWallUnsuitableFormType(static_cast<std::uint8_t>(wallBase->GetFormType()))) {
+                RecordReject(MarkerKind::kWallLean, wallHit.point, wallHit.normal, RejectReason::kHazard, cfg, DescribeRef(wallHit.ref).c_str());
+                return false;
+            }
+        }
 
         const Math::Vec3 outN = Math::SafeNormalize({ wn.x, wn.y, 0.0f }, { 0.0f, 1.0f, 0.0f });
         const Math::Vec3 tangent{ -outN.y, outN.x, 0.0f };
@@ -1032,15 +1038,22 @@ namespace DynamicSitAndLean
             return false;
         }
 
-        // Continuity probes: vertical (30, 110) and lateral (+-18 at 72).
+        // Continuity probes: vertical (30, 110), lateral (+-18 at 72), and the four
+        // corners (+-18 at 30 and 110). A diagonal truss beam over open air passes
+        // the cross pattern but misses at least two corners, while solid walls and
+        // wide pillars hit all eight.
         const bool isTree = (wallHit.layer == RE::COL_LAYER::kTrees);
-        const std::array<Math::Vec3, 4> probes = {
+        const std::array<Math::Vec3, 8> probes = {
             Math::Vec3{ hitP.x, hitP.y, floorZ + 30.0f },
             Math::Vec3{ hitP.x, hitP.y, floorZ + 110.0f },
             Math::Vec3{ hitP.x + tangent.x * 18.0f, hitP.y + tangent.y * 18.0f, floorZ + 72.0f },
             Math::Vec3{ hitP.x - tangent.x * 18.0f, hitP.y - tangent.y * 18.0f, floorZ + 72.0f },
+            Math::Vec3{ hitP.x + tangent.x * 18.0f, hitP.y + tangent.y * 18.0f, floorZ + 30.0f },
+            Math::Vec3{ hitP.x - tangent.x * 18.0f, hitP.y - tangent.y * 18.0f, floorZ + 30.0f },
+            Math::Vec3{ hitP.x + tangent.x * 18.0f, hitP.y + tangent.y * 18.0f, floorZ + 110.0f },
+            Math::Vec3{ hitP.x - tangent.x * 18.0f, hitP.y - tangent.y * 18.0f, floorZ + 110.0f },
         };
-        const std::size_t probeCount = isTree ? 2 : 4;  // round tree trunks curve laterally
+        const std::size_t probeCount = isTree ? 2 : 8;  // round tree trunks curve laterally
         for (std::size_t i = 0; i < probeCount; ++i) {
             const Math::Vec3 pFrom = probes[i] + outN * 26.0f;
             const Math::Vec3 pTo = probes[i] - outN * 18.0f;
@@ -1191,7 +1204,7 @@ namespace DynamicSitAndLean
             }
         }
 
-        // Lateral rail continuity (+-18).
+        // Lateral rail continuity (+-18) and top levelness (rejects sloping stair parapets).
         for (const float side : { -18.0f, 18.0f }) {
             const Math::Vec3 lp = hitP + tangent * side;
             const RayHit lh = RayCastSolid(
@@ -1201,6 +1214,16 @@ namespace DynamicSitAndLean
                 false, rayCounter);
             if (!lh.hit || std::fabs(lh.distance - 22.0f) > 10.0f) {
                 RecordReject(MarkerKind::kRailLean, topHit.point, railHit.normal, RejectReason::kShortRail, cfg);
+                return false;
+            }
+            const Math::Vec3 sideTopProbe = lp - outN * 10.0f;
+            const RayHit sideTop = RayCastSolid(
+                world, filterInfo,
+                { sideTopProbe.x, sideTopProbe.y, floorZ + cfg.maxRailHeight + 16.0f },
+                { sideTopProbe.x, sideTopProbe.y, floorZ + cfg.minRailHeight - 10.0f },
+                false, rayCounter);
+            if (!sideTop.hit || std::fabs(sideTop.point.z - topHit.point.z) > 8.0f) {
+                RecordReject(MarkerKind::kRailLean, topHit.point, railHit.normal, RejectReason::kTilt, cfg);
                 return false;
             }
         }

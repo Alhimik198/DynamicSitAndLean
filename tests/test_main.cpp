@@ -791,6 +791,26 @@ namespace
     // surface is 18 away and missed every automatic railing, which records 36.
     // A seat on the side edge of the top tread of a steep open stair. The numbers
     // are the live measurement: the bad seat in the tavern against eighteen good ones.
+    void TestWallUnsuitableAndSmallFlora()
+    {
+        using DynamicSitAndLean::IsSmallFloraObstacle;
+        using DynamicSitAndLean::IsWallUnsuitableFormType;
+
+        // Live audit 1.3.13: wardrobes/barrels (CONT 28) and weapon racks (ACTI 24)
+        // accepted wall leans; all 12 good walls were STAT (34).
+        Check(IsWallUnsuitableFormType(28), "container (wardrobe/barrel) is not a wall");
+        Check(IsWallUnsuitableFormType(24), "activator (weapon rack) is not a wall");
+        Check(IsWallUnsuitableFormType(40), "furniture is not a wall");
+        Check(IsWallUnsuitableFormType(36), "movable static is not a wall");
+        Check(!IsWallUnsuitableFormType(34), "plain static wall is allowed");
+        Check(!IsWallUnsuitableFormType(38), "tree trunk is allowed");
+
+        // Temple of Kynareth planter flora (TREE 38) vs full-sized outdoor trees.
+        Check(IsSmallFloraObstacle(35.0f, 35.0f, 45.0f), "planter flower/fern blocks a seat");
+        Check(!IsSmallFloraObstacle(280.0f, 280.0f, 600.0f), "large outdoor tree is not clutter");
+        Check(!IsSmallFloraObstacle(0.0f, 20.0f, 20.0f), "unmeasured bound decides nothing");
+    }
+
     void TestPoorHandrail()
     {
         using DynamicSitAndLean::IsPoorHandrailModel;
@@ -1025,6 +1045,7 @@ int main()
     TestSurfaceProbePoints();
     TestSeatFooting();
     TestPoorHandrail();
+    TestWallUnsuitableAndSmallFlora();
     if (g_failures > 0) {
         std::fprintf(stderr, "DynamicSitAndLeanTests FAILED (%d failure(s))\n", g_failures);
         return 1;

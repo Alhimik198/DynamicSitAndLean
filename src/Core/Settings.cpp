@@ -640,6 +640,27 @@ namespace DynamicSitAndLean
         }
     }
 
+    bool IsWallUnsuitableFormType(std::uint8_t formType) noexcept
+    {
+        switch (formType) {
+        case 24:  // ACTI  weapon rack, lever, door-like activator
+        case 28:  // CONT  wardrobe, cupboard, barrel stack
+        case 36:  // MSTT  movable prop or ambient effect
+        case 40:  // FURN  vanilla furniture
+            return true;
+        default:
+            return IsClutterFormType(formType);
+        }
+    }
+
+    bool IsSmallFloraObstacle(float extentX, float extentY, float extentZ) noexcept
+    {
+        if (extentX <= 0.0f || extentY <= 0.0f || extentZ <= 0.0f) {
+            return false;
+        }
+        return extentX <= 100.0f && extentY <= 100.0f && extentZ <= 100.0f;
+    }
+
     bool IsClutterFormType(std::uint8_t formType) noexcept
     {
         // RE::FormType values, in decimal.

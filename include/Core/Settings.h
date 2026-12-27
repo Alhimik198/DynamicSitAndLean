@@ -171,6 +171,16 @@ namespace DynamicSitAndLean
     // lean, and nothing looked at it because it is none of the types above.
     bool         IsBodyBlockingFormType(std::uint8_t formType) noexcept;
 
+    // A wall lean needs a solid piece of architecture or a tree trunk, not a
+    // container door (wardrobe, barrel stack), an interactive activator (weapon
+    // rack), furniture or a movable prop.
+    bool         IsWallUnsuitableFormType(std::uint8_t formType) noexcept;
+
+    // Small flora (TREE 38) placed inside planters or beds (lavender, ferns,
+    // cotton): NPCs should not sit inside them, while large outdoor trees stay
+    // out of the clutter box list.
+    bool         IsSmallFloraObstacle(float extentX, float extentY, float extentZ) noexcept;
+
     // A ladder, a post or a pole: something tall whose footprint is too narrow in one
     // direction to sit on. Shape, not a list of names, so it also covers the ladders
     // and poles of mods. A stair walkway, a barrel, a crate or a chair is never thin
