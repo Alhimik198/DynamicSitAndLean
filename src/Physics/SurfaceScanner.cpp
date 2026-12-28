@@ -1,4 +1,5 @@
 #include "PCH.h"
+#include "Core/TextUtils.h"
 #include "Physics/SurfaceScanner.h"
 
 #include "Core/MathUtils.h"
@@ -98,7 +99,7 @@ namespace DynamicSitAndLean
             }
             if (spot.hitName.empty()) {
                 const char* nm = ref->GetDisplayFullName();
-                spot.hitName = (nm && *nm) ? nm : "";
+                spot.hitName = (nm && *nm) ? GameTextToUtf8(nm) : std::string{};
             }
             if (auto* base = ref->GetBaseObject()) {
                 if (const auto* model = skyrim_cast<RE::TESModel*>(base)) {
@@ -187,7 +188,9 @@ namespace DynamicSitAndLean
                     out += path;
                 }
             }
-            return out.empty() ? std::format("0x{:08X}", base->GetFormID()) : out;
+            // A localised name can be in the game's code page rather than UTF-8, and
+            // this string is reported in the telemetry JSON.
+            return out.empty() ? std::format("0x{:08X}", base->GetFormID()) : GameTextToUtf8(out);
         }
 
         bool IsPiercableLayer(RE::COL_LAYER layer) noexcept

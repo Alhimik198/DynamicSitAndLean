@@ -1,4 +1,5 @@
 #include "PCH.h"
+#include "Core/TextUtils.h"
 #include "World/MarkerManager.h"
 
 #include "World/WaterQuery.h"
@@ -89,7 +90,9 @@ namespace DynamicSitAndLean
         // reuses the existing buffer.
         void AssignOccupantName(ActiveMarker& m, const char* name)
         {
-            const char* nm = (name && *name) ? name : "NPC";
+            // Brought into UTF-8 here, where it enters the plugin: the name goes on
+            // to the telemetry JSON, and raw code-page bytes made that throw.
+            const std::string nm = (name && *name) ? GameTextToUtf8(name) : std::string{ "NPC" };
             if (m.occupantName != nm) {
                 m.occupantName = nm;
             }
@@ -573,7 +576,7 @@ namespace DynamicSitAndLean
         ob.yaw = ref->GetAngleZ();
         ob.refID = ref->GetFormID();
         if (const char* onm = ref->GetDisplayFullName(); onm && *onm) {
-            ob.name = onm;
+            ob.name = GameTextToUtf8(onm);
         } else if (const char* eid = base->GetFormEditorID(); eid && *eid) {
             ob.name = eid;
         } else {

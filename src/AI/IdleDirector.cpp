@@ -1,4 +1,5 @@
 #include "PCH.h"
+#include "Core/TextUtils.h"
 #include "AI/IdleDirector.h"
 
 #include "Core/MathUtils.h"
@@ -340,7 +341,7 @@ namespace DynamicSitAndLean
         // Invite button report "no free marker in reach" in most cases, because the
         // nearest idle NPC is rarely within 400 units of a marker.
         const char* nm = npc->GetDisplayFullName();
-        const std::string npcName = (nm && *nm) ? nm : "NPC";
+        const std::string npcName = (nm && *nm) ? GameTextToUtf8(nm) : "NPC";
         // fDirectorReach can now only narrow the search, not widen it: a marker
         // further away than the director can act on is of no use to it.
         const float actRange = kEnableWalkPackages ? cfg.directorReach
@@ -520,7 +521,7 @@ namespace DynamicSitAndLean
         }
 
         const char* nm = npc->GetDisplayFullName();
-        const std::string npcName = (nm && *nm) ? nm : "NPC";
+        const std::string npcName = (nm && *nm) ? GameTextToUtf8(nm) : "NPC";
         const auto npcPos = npc->GetPosition();
         const auto markerPos = markerRef->GetPosition();
         const float dist2D = Math::Dist2D(Math::ToVec3(npcPos), Math::ToVec3(markerPos));

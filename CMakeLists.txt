@@ -5,7 +5,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STR
 
 project(
     DynamicSitAndLean
-    VERSION 1.3.14
+    VERSION 1.3.15
     DESCRIPTION "Dynamic Sit & Lean - procedural invisible furniture markers for NPC sitting and wall/rail leaning"
     LANGUAGES CXX
 )
@@ -75,6 +75,7 @@ set(SOURCES
     src/World/MarkerManager.cpp
     src/World/WaterQuery.cpp
     src/World/SpotClearance.cpp
+    src/Core/TextUtils.cpp
     src/World/NavMeshValidator.cpp
     src/World/PresetData.cpp
     src/World/PresetStore.cpp
@@ -166,6 +167,7 @@ if(DSL_BUILD_TESTS)
         src/World/PresetData.cpp
         src/World/WaterQuery.cpp
     src/World/SpotClearance.cpp
+    src/Core/TextUtils.cpp
     )
     target_compile_features(DynamicSitAndLeanTests PRIVATE cxx_std_23)
     target_compile_definitions(DynamicSitAndLeanTests PRIVATE DSL_UNIT_TEST WIN32_LEAN_AND_MEAN NOMINMAX)

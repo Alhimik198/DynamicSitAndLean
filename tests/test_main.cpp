@@ -4,6 +4,7 @@
 #include "World/NavMeshValidator.h"
 #include "World/PresetData.h"
 #include "World/SpotClearance.h"
+#include "Core/TextUtils.h"
 
 #include <cassert>
 #include <cmath>
@@ -911,6 +912,38 @@ namespace
         Check(!IsSmallStatic(80.0f, 80.0f, 80.0f), "nor a block thick in every direction");
     }
 
+    // A crash log from a Russian install: nlohmann threw
+    // "[json.exception.type_error.316] invalid UTF-8 byte at index 28: 0x72" out of
+    // the telemetry dump and took the game down. Index 28 of
+    // "no free marker in reach: '<name>'" is the fourth letter of the NPC's name.
+    void TestUtf8()
+    {
+        using DynamicSitAndLean::IsValidUtf8;
+        using DynamicSitAndLean::SanitizeUtf8;
+
+        Check(IsValidUtf8(""), "empty text is valid");
+        Check(IsValidUtf8("Vantus Loreius"), "plain ASCII is valid");
+        // "Лорейус" in UTF-8.
+        Check(IsValidUtf8("\xD0\x9B\xD0\xBE\xD1\x80\xD0\xB5\xD0\xB9\xD1\x83\xD1\x81"),
+              "Cyrillic in UTF-8 is valid");
+        // The same name in Windows-1251, which is what the game hands out.
+        Check(!IsValidUtf8("\xCB\xEE\xF0\xE5\xE9\xF3\xF1"),
+              "the same name in the game's code page is not");
+        Check(!IsValidUtf8("\xD0"), "a lead byte with nothing after it is not");
+        Check(!IsValidUtf8("\x80\x80"), "a bare continuation byte is not");
+        Check(!IsValidUtf8("\xC0\xAF"), "an overlong form is not");
+        Check(!IsValidUtf8("\xED\xA0\x80"), "a surrogate half is not");
+        Check(!IsValidUtf8("\xF5\x80\x80\x80"), "and nothing past U+10FFFF is");
+
+        // Whatever comes in, what comes out can be serialised.
+        Check(IsValidUtf8(SanitizeUtf8("\xCB\xEE\xF0\xE5\xE9\xF3\xF1")),
+              "sanitising code-page bytes gives valid UTF-8");
+        Check(SanitizeUtf8("Loreius") == "Loreius", "and leaves ASCII alone");
+        const std::string mixed = SanitizeUtf8("no free marker in reach: '\xCB\xEE\xF0'");
+        Check(IsValidUtf8(mixed), "a composed message survives too");
+        Check(mixed.find("no free marker in reach") == 0, "with its readable part intact");
+    }
+
     void TestSpotClearance()
     {
         using namespace DynamicSitAndLean::Clearance;
@@ -1041,6 +1074,7 @@ int main()
     TestClutteredSeat();
     TestWalkTimeout();
     TestSpotClearance();
+    TestUtf8();
     TestThinTallSupport();
     TestSurfaceProbePoints();
     TestSeatFooting();

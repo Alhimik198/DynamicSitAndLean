@@ -5,6 +5,7 @@
 
 #include "AI/IdleDirector.h"
 #include "Core/MathUtils.h"
+#include "Core/TextUtils.h"
 #include "Physics/SurfaceScanner.h"
 #include "World/MarkerManager.h"
 #include "World/WaterQuery.h"
@@ -452,7 +453,18 @@ namespace DynamicSitAndLean
             root["lastUse"] = lastUse_;
         }
 
-        std::string dumped = root.dump();
+        // Never let serialisation throw. Every game-provided string is converted to
+        // UTF-8 where it is captured, but this report also carries names from other
+        // plugins and from files, and one bad byte used to crash the game from here:
+        // nlohmann threw type_error.316 out of the main thread. Replacing a bad
+        // sequence costs one glyph; throwing costs the session.
+        std::string dumped;
+        try {
+            dumped = root.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        } catch (const std::exception& e) {
+            dumped = std::string{ R"({"error":"telemetry serialisation failed: )" } +
+                     SanitizeUtf8(e.what()) + R"("})";
+        }
         std::scoped_lock lk(jsonMutex_);
         json_ = std::move(dumped);
     }
